@@ -2,81 +2,74 @@
 
 **A daily note-taking app.** Good for work, school and journaling.
 
-This is [Tide](https://github.com/bwmannering/tide), written only in [Blood](https://github.com/anomalyco/blood). An experiment to see how fast a notes app can be. The Rust Tide is the one to rely on.
+![Today's page in the Blood Tide theme](docs/today.png)
 
-It uses the same Markdown files (`days/2026-12-29.md`, `pages/**/Name.md`), so both can open the same vault.
+This is [Tide](https://github.com/bwmannering/tide) written again, only in [Blood](https://github.com/anomalyco/blood), a language that came out in December 2026. It started as a test of how fast a notes app can be. A letter is on the screen 6 ms after you press the key.
 
-It is free. If it is good to you, you can [buy me a coffee](https://www.buymeacoffee.com/bwmannering).
+[Install](#install) · [Speed](#speed) · [Tide in Rust](https://github.com/bwmannering/tide) · [Buy me a coffee](https://www.buymeacoffee.com/bwmannering)
 
 ## Pick your Tide
 
-The same app, written twice. Both open the same folder of notes, so you can try one, then the other, and keep whichever you like.
+The same app, written twice. Both open the same folder of notes, so you can try both and keep the one you like.
 
 | | [Tide](https://github.com/bwmannering/tide) | **Tide (Blood)** (you are here) |
 |---|---|---|
-| Written in | Rust, with a JavaScript text editor | Blood, all of it |
+| Made with | Rust, with a JavaScript text editor | Blood, all of it |
 | Runs on | Windows and Linux | Windows |
-| Pick it for | Every day. This is the steady one | Speed, and the fun of a brand new language |
-| A letter on the screen | 10.8 ms | 6.1 ms |
-| Only here | Open windows update each other at once | Blood Tide, a dark red theme |
+| Pick it for | Every day. This is the steady one | Speed, and a brand new language |
+| Download | [Yes](https://github.com/bwmannering/tide/releases/latest) | Not yet, build it yourself |
 
-## State
+## Install
 
-Everything the Rust one does for writing and finding notes is here: live Markdown with marks that hide, to-dos to check, links, #tags and @people, the `/` and `[[` menus, code blocks in color with a Copy button, a formatting bar, focus mode, photos, tabs, two notes side by side, extra windows, folders, bookmarks, drag and drop, renaming that fixes links, a trash folder, earlier versions, search, All notes, the calendar with its slide and year jump, the notes made on each day, the 2D and 3D map with physics and a time bar, vaults, export (Markdown, one file, web page, JSON), "Open in Tide" for files from anywhere, the cloud page, themes, accents, fonts, and a top bar that is part of the window.
+There is no download yet: the app is not signed, and Windows Defender has flagged a build of it, which looks like a false alarm. All the code is here to read. For something ready to run, get [the Rust one](https://github.com/bwmannering/tide#install).
 
-The window sizes like the Rust one: at 760 points wide or less the sidebar is a drawer over the page and two notes are one above the other, at 700 high or less the whole sidebar scrolls, and 360 by 420 is the smallest.
+To build it you need Windows (tested on 11), [Git](https://git-scm.com), [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), LLVM and the Visual Studio build tools. In Git Bash:
 
-Different from the Rust one:
+    git clone https://github.com/bwmannering/tide-blood
+    git clone -c core.autocrlf=false --depth 1 -b v0.0.26 https://github.com/anomalyco/blood blood-src
+    cd blood-src && git apply ../tide-blood/tools/ui.patch && cd ../tide-blood
+    BLOOD_SRC=../blood-src sh build.sh build "dist/Tide (Blood).exe"
 
-- Two windows of the same notes see each other's changes through the saved files, within a few seconds, not at once.
-- Cut-off card previews in All notes have no "…".
-- There is a sixth theme, Blood Tide, which also changes the titles to Grenze. Deep is the default.
-- The day an older note was made is worked out from its name, its earliest version and when its file last changed, as Blood cannot read when a file was made. The Rust one can. Both keep the answer in the vault's `made.txt`.
-- It offers itself to Windows under its own name, "Open in Tide (Blood)", so both can be switched on.
-- Italics are real ones. The Rust one slants its upright letters.
-- Only Windows. Settings are in a file of their own, `blood-tide-settings.txt`.
+Then open `dist/Tide (Blood).exe`. Your notes are kept in `Blood Tide` in your home folder.
+
+## Features
+
+- A page for every day, a calendar, and notes that link to each other
+- Bold, lists, to-dos, photos, and code blocks with colors
+- Tabs, two notes side by side, folders and bookmarks
+- A 2D and 3D map of your notes
+- Earlier versions, a trash folder, and export to Markdown, web page or JSON
+- Six color themes, one of them Blood Tide, and five typefaces
+
+<p>
+  <img src="docs/map.png" alt="The brain map" width="49%">
+  <img src="docs/code.png" alt="A note with to-dos and code" width="49%">
+</p>
 
 ## Speed
 
-30 December 2026, same PC, a real 1180 by 800 window on a 360 Hz screen, both apps in turn. Times run from the press until Windows showed the change, seen by recording the window. Middle values of 2 to 16 tries. This was before code blocks went in.
-
-| | Rust Tide | Tide (Blood) |
+| | Tide (Rust) | Tide (Blood) |
 |---|---|---|
-| Start until something is drawn | 581 ms | 431 ms |
-| A letter on the screen | 10.8 ms | 6.1 ms |
-| The slowest letter | 20.1 ms | 9.5 ms |
-| Opening a note, first change | 17.3 ms | 6.4 ms |
-| Settings, first change | 32.5 ms | 34 ms |
-| Scrolling | 360 a second | 360 a second |
-| Longest gap while scrolling | 38.9 ms | 13.9 ms |
-| Longest gap while the sidebar slides | 5.6 ms | 11.1 ms |
-| Memory, small vault | 118 MB | 111 MB |
-| Doing nothing, of one core | 1.9 % | 0.0 % |
-| The map moving, of one core | 155 % | 13 % |
-| Program size | 11.4 MB | 4.5 MB, and fonts |
+| A letter on the screen | 10.8 ms | **6.1 ms** |
+| Opening a note | 17.3 ms | **6.4 ms** |
+| Starting | 581 ms | **431 ms** |
+| The map moving, of one core | 155 % | **13 %** |
+| Longest gap while the sidebar slides | **5.6 ms** | 11.1 ms |
 
-With 3,000 notes: a letter 10.9 and 7.1 ms, All notes 50.2 and 22.9 ms, search 19.1 and 13.4 ms, memory 172 and 128 MB.
+This is not Rust against Blood. The Rust one draws in a web view, this one draws on the graphics card itself. [All the numbers, and how they were measured](docs/SPEED.md).
 
-## Build
+## Questions
 
-Needs Blood 0.0.26 or later, LLVM and the Visual Studio build tools.
+**Is it safe for real notes?** It keeps earlier versions and is tested, but Blood itself is very new. Keep a backup, or use the Rust one.
 
-It is built among the Blood sources with `tools/ui.patch` applied (which graphics card, two frames in flight, the wheel, how fonts are read, sharp moving text, the cursor in text boxes, the window buttons, how the window opens, and a message loop of its own, so that the window keeps drawing while Windows holds it to resize or move). `BLOOD_SRC` says where they are.
+**Does it send anything anywhere?** No.
 
-    sh build.sh check
-    sh build.sh test
-    sh build.sh build "dist/Tide (Blood).exe"
+**Was AI used?** Yes. The code was written with Claude, and directed and tested by a person.
 
-The fonts are copied next to the program. Then `"Tide (Blood).exe" FOLDER`, where the folder holds vaults, or is one. Without a folder it uses `Blood Tide` in your home folder. `--open FOLDER FILE` opens one file with the look of that folder; `TIDE_KEYS=Software\SomeTestKey` keeps the switch in Settings away from the real registry entries. `--bench` after it types 400 letters and times them; `--look --headless-render FILE.png` draws a picture. Neither opens a window.
+## Contributing
 
-`vault.blood` is the files, `page.blood` the text being written, `marks.blood` what Markdown marks mean, `code.blood` the colors of code (the same rules as `editor/code.js` in the Rust app), `paper.blood` which words go on which row, `web.blood` the map, `offer.blood` the menus while writing, `export.blood` exporting, `system.blood` what Windows is asked, `app.blood` what happens on each press, `draw.blood`, `views.blood` and `sea.blood` what is drawn, `main.blood` the window.
-
-`TIDE_LOOK` picks what `--look` draws: `map`, `settings`, `marks`, `beside`, `export` and so on. `TIDE_LOOK=map` with `--bench` times the map.
+Bug reports and ideas are welcome in [Issues](https://github.com/bwmannering/tide-blood/issues). [CONTRIBUTING.md](CONTRIBUTING.md) has where things are and how it differs from the Rust one.
 
 ## License
 
-MIT, see `LICENSE`.
-
-Fonts: Literata, STIX Two, Source Serif, Plex Serif and Grenze, all under the SIL Open Font License (see `fonts`).
-
-`tools/ui.patch` changes parts of Blood itself, which is Copyright (c) 2026 Anomaly under the MIT License.
+[MIT](LICENSE). The fonts are under the SIL Open Font License (see `fonts/`). `tools/ui.patch` changes parts of Blood itself, Copyright (c) 2026 Anomaly, also MIT.
