@@ -1,0 +1,593 @@
+--- a/pkg/ui/routing/ephemera.blood
++++ b/pkg/ui/routing/ephemera.blood
+@@ -601,8 +601,24 @@
+ @budget(max_heap_allocs: 0)
+ pub fn Ephemera.scroll_by(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, t_ns: u64) -> bool {
+     if !std.f32.is_finite(dy) { return false }
+-    let to = ui.engine.clamp(e.scroll_at(id, t_ns).x + dy, ui.nonneg_f32(most))
+-    scroll_set(mut e, id, ui.engine.Sprung.rest(to), .Scroll, t_ns)
++    // Tide: a notch of a wheel glides there, and more notches add up. Small steps follow the hand.
++    let at = e.scroll_at(id, t_ns)
++    let target = e.scroll_of(id)
++    let busy = std.f32.abs(at.x - target) > 0.01
++    let to = ui.engine.clamp(target + dy, ui.nonneg_f32(most))
++    let glide = busy || std.f32.abs(dy) >= 12.0
++    let next = if glide { ui.engine.Sprung.from(.Some(motion.Spring { duration: 0.17, bounce: 0.0 }), at, to, t_ns, 0.1) } else { ui.engine.Sprung.rest(to) }
++    if to == target && !busy { return false }
++    scroll_set(mut e, id, next, .Scroll, t_ns)
++}
++
++/// Tide: scrolls `id` to `y`, at once or gliding.
++@budget(max_heap_allocs: 0)
++pub fn Ephemera.scroll_go(mut e: ui.engine.Ephemera, id: ui.Id, y: f32, glide: bool, t_ns: u64) -> bool {
++    if !std.f32.is_finite(y) { return false }
++    let to = ui.nonneg_f32(y)
++    let next = if glide { ui.engine.Sprung.from(.Some(motion.Spring { duration: 0.17, bounce: 0.0 }), e.scroll_at(id, t_ns), to, t_ns, 0.1) } else { ui.engine.Sprung.rest(to) }
++    scroll_set(mut e, id, next, .Scroll, t_ns)
+ }
+ 
+ /// A trackpad pan by `dy` over a view `view` tall: past either end of `0..most` the content
+--- a/pkg/ui/routing/projection.blood
++++ b/pkg/ui/routing/projection.blood
+@@ -568,7 +568,8 @@
+                 let is_list = decl.kind[p_ix] is ui.engine.Kind.List { at: _ }
+                 let p_scroll_y: f32 = 0.0
+                 if is_scroll || is_list {
+-                    p_scroll_y = eph.scroll_at(decl.id[p_ix], t_ns).x
++                    // Tide: by whole points, so what scrolls stays sharp.
++                    p_scroll_y = std.f32.round(eph.scroll_at(decl.id[p_ix], t_ns).x)
+                     p_dy = p_dy - p_scroll_y
+                     if is_list { p_list_dy = p_list_dy + p_scroll_y }
+                 }
+--- a/pkg/ui/slab/field.blood
++++ b/pkg/ui/slab/field.blood
+@@ -298,8 +298,11 @@
+             .Some((scroll_id, offset)) => if scroll_id == f.id { offset } else { 0.0 }
+             .None => 0.0
+         }
+-        let oy = tr.y - at.y
+-        let h = if tr.h > 0.0 { tr.h } else { at.h }
++        let tall = if tr.h > 0.0 { tr.h } else { at.h }
++        // As tall as the words, not as the box around them.
++        let words = std.f32.round(decl.font[i].size_pt * 1.48)
++        let h = if words > 0.0 && words < tall { words } else { tall }
++        let oy = tr.y - at.y + std.f32.round((tall - h) * 0.5)
+         if pre_info is .Some((plen, p_cs, p_ce)) {
+             let base = text_at.to_u64()
+             let avail = field_span_avail(bytes, text_at, value_len)
+@@ -358,11 +361,11 @@
+                 })
+             }
+             let raw_cx = ox + (caret_x_raw - scroll)
+-            let cx = if at.w >= 1.5 && raw_cx > at.w - 1.5 { at.w - 1.5 } else if raw_cx < 0.0 { 0.0 } else { raw_cx }
++            let cx = if at.w >= 1.0 && raw_cx > at.w - 1.0 { at.w - 1.0 } else if raw_cx < 0.0 { 0.0 } else { raw_cx }
+             if clause_lo == clause_hi {
+                 shown.field_paints.push(ui.engine.PaintAt {
+                     node: f.node
+-                    mark: ui.PaintRect { at: ui.Rect.new(cx, oy, 1.5, h), fill: caret_color }
++                    mark: ui.PaintRect { at: ui.Rect.new(cx, oy, 1.0, h), fill: caret_color }
+                     caret_ink: true
+                 })
+             }
+@@ -401,10 +404,10 @@
+             }
+         }
+         let raw_cx = ox + field_x_at(bytes, text_at, value_len, stops, f.first_stop, f.stop_count, head, line_w, scroll)
+-        let cx = if at.w >= 1.5 && raw_cx > at.w - 1.5 { at.w - 1.5 } else if raw_cx < 0.0 { 0.0 } else { raw_cx }
++        let cx = if at.w >= 1.0 && raw_cx > at.w - 1.0 { at.w - 1.0 } else if raw_cx < 0.0 { 0.0 } else { raw_cx }
+         shown.field_paints.push(ui.engine.PaintAt {
+             node: f.node
+-            mark: ui.PaintRect { at: ui.Rect.new(cx, oy, 1.5, h), fill: caret_color }
++            mark: ui.PaintRect { at: ui.Rect.new(cx, oy, 1.0, h), fill: caret_color }
+             caret_ink: true
+         })
+         let u16_lo = ui.edit_utf16(bytes, text_at.to_u64(), sel_lo.to_u64(), sel_lo.to_u64())
+--- a/pkg/ui/win/d3d12_win.c
++++ b/pkg/ui/win/d3d12_win.c
+@@ -47,7 +47,7 @@
+ 
+ #define RING_COUNT            3u
+ #define SWAPCHAIN_BUFFERS     3u
+-#define SWAPCHAIN_MAX_LATENCY 1u
++#define SWAPCHAIN_MAX_LATENCY 2u
+ #define FRAME_LATENCY_WAIT_MS  100u
+ #define FENCE_WAIT_TIMEOUT_MS  5000u
+ #define MAX_QUADS          4096u
+@@ -549,7 +549,9 @@
+     }
+ 
+     s->is_warp = false;
+-    if (!prefer_warp) {
++    // Tide: a card with a monitor plugged in comes first. Drawing on another one means every frame is
++    // copied across, and a card that has nothing to show falls asleep between clicks.
++    for (int pass = 0; !prefer_warp && !s->device && pass < 2; pass++) {
+         // Select minimum-power adapter and inspect GetDesc1 BEFORE D3D12CreateDevice so Optimus
+         // dGPUs are never woken by enumeration or device creation.
+         for (UINT idx = 0u;; idx++) {
+@@ -567,6 +569,11 @@
+             // leaks 6 Event handles per resize), falling through to EnumWarpAdapter.
+             bool is_basic_render = (desc.VendorId == 0x1414u && desc.DeviceId == 0x008cu);
+             bool skip = FAILED(hd) || ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) || is_basic_render;
++            if (!skip && pass == 0) {
++                IDXGIOutput *monitor = NULL;
++                skip = FAILED(IDXGIAdapter1_EnumOutputs(adapter, 0u, &monitor)) || !monitor;
++                COM_RELEASE(monitor);
++            }
+             if (!skip) {
+                 hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&s->device);
+                 if (SUCCEEDED(hr) && s->device) {
+@@ -3892,6 +3899,8 @@
+     uint32_t ct_contrast = 1400u;
+     int ct_env = -1;
+     ct_read_cfg(&ct_os_en, &ct_bgr, &ct_contrast, &ct_env);
++    // Tide: light words on a dark page come out thinner than a browser's without this. Measured.
++    if (!g->theme_light) ct_contrast = clamp_ct_contrast(ct_contrast * 8u / 5u);
+     AcquireSRWLockShared(&g->pso_mu);
+     bool shader_allows_ct = (g->override_psos[UI_PSO_GLYPH] == NULL)
+                          || (g->override_psos[UI_PSO_GLYPH_CT] != NULL);
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -501,6 +501,12 @@
+     float h;
+ } WinRectF;
+ 
++// How the app wants its window buttons to look; unset, they look like Windows' own.
++typedef struct {
++    bool     set, quiet;
++    uint32_t face, first_cp, close_cp, ink, on_ink, on_fill, close_ink, close_fill;
++} WinCaptionLook;
++
+ // Retained last onscreen caller frame for unified_toolbar windows with host-drawn caption buttons.
+ // Allows instant redraw on caption hover/press/activation changes even when the app loop is idle,
+ // while also serving as the reusable append buffer so caller arrays are never mutated.
+@@ -557,6 +563,7 @@
+     bool              has_presented;
+     bool              cloaked;
+     bool              cloak_disabled_transitions;
++    bool              revealing;
+     uint32_t          reveal_fail_count;
+     bool              pending_activate;
+     bool              suppress_dpi_suggested;
+@@ -590,6 +597,7 @@
+     uint32_t          titlebar_flags;
+     WinRectF         *titlebar_rects;
+     uint32_t          titlebar_rect_count;
++    WinCaptionLook    cap_look;
+     HICON             icon_small;
+     HICON             icon_big;
+     bool              has_custom_icon;
+@@ -715,6 +723,29 @@
+ static _Thread_local UiLiveEventFn tl_win_live_fn = NULL;
+ static _Thread_local uint64_t      tl_win_live_ctx = 0uLL;
+ 
++// Tide: while an edge, the title or a menu is held, Windows runs a loop of its own and does not come
++// back until it is let go. Messages are therefore handled on a stack of their own, which can be left
++// in the middle of that loop, so the program goes on as ever and draws each size for real.
++#define WIN_HELD_TIMER 0x54494445u
++static _Thread_local void    *tl_win_home = NULL;
++static _Thread_local void    *tl_win_pump = NULL;
++static _Thread_local uint32_t tl_win_held = 0u;
++
++/// Goes back to the program from within a loop that Windows runs.
++static void win_breathe(void) {
++    if (tl_win_held != 0u && tl_win_pump && GetCurrentFiber() == tl_win_pump) SwitchToFiber(tl_win_home);
++}
++
++static void win_hold(HWND hwnd, bool on) {
++    if (!tl_win_pump || GetCurrentFiber() != tl_win_pump) return;
++    if (on) {
++        // Something has to come by now and then for the program to get its turn.
++        if (tl_win_held++ == 0u) (void)SetTimer(hwnd, WIN_HELD_TIMER, USER_TIMER_MINIMUM, NULL);
++    } else if (tl_win_held != 0u && --tl_win_held == 0u) {
++        (void)KillTimer(hwnd, WIN_HELD_TIMER);
++    }
++}
++
+ // -----------------------------------------------------------------------------
+ // Inbox, wake & geometry helpers
+ // -----------------------------------------------------------------------------
+@@ -1320,6 +1351,14 @@
+     (void)AdjustWindowRectExForDpi(rc, style, FALSE, ex_style, dpi);
+ }
+ 
++// Where the i-th window button (minimize, maximize, close) is.
++static WinRectF win_caption_rect(const WinShell *s, uint32_t i, float ww) {
++    if (s->cap_look.set) {
++        return (WinRectF){ ww - 10.0f - 36.0f - (float)(2u - i) * 38.0f, 8.0f, 36.0f, 30.0f };
++    }
++    return (WinRectF){ ww - (float)(3u - i) * WIN_CAPTION_BTN_W, 0.0f, WIN_CAPTION_BTN_W, WIN_CAPTION_BTN_H };
++}
++
+ static inline bool win_is_caption_button(WPARAM ht) {
+     return ht == HTMINBUTTON || ht == HTMAXBUTTON || ht == HTCLOSE;
+ }
+@@ -1356,10 +1395,11 @@
+     float ly = (float)pt.y / es;
+     float ww = (float)cw / es;
+ 
+-    if (ly < WIN_CAPTION_BTN_H) {
+-        if (lx >= ww - WIN_CAPTION_BTN_W) return HTCLOSE;
+-        if (lx >= ww - 2.0f * WIN_CAPTION_BTN_W) return HTMAXBUTTON;
+-        if (lx >= ww - 3.0f * WIN_CAPTION_BTN_W) return HTMINBUTTON;
++    for (uint32_t i = 0u; i < 3u; i++) {
++        WinRectF b = win_caption_rect(s, i, ww);
++        if (lx >= b.x && lx < b.x + b.w && ly >= b.y && ly < b.y + b.h) {
++            return i == 0u ? HTMINBUTTON : (i == 1u ? HTMAXBUTTON : HTCLOSE);
++        }
+     }
+ 
+     if (ly < s->titlebar_h_pt) {
+@@ -1882,9 +1922,9 @@
+         uint32_t p = page_pt < 24u ? 24u : (page_pt > 16384u ? 16384u : page_pt);
+         step_pt = (double)p;
+     } else {
+-        // Windows Settings allows 1..100; 8 pt/unit keeps the default of 3 at 24 pt/notch.
++        // Windows Settings allows 1..100. Tide: the default of 3 is 100 pt a notch, as in a browser.
+         uint32_t u = scroll_units > 100u ? 100u : scroll_units;
+-        step_pt = (double)u * 8.0;
++        step_pt = (double)u * 100.0 / 3.0;
+     }
+     return ((double)delta / (double)WHEEL_DELTA) * step_pt;
+ }
+@@ -1978,7 +2018,7 @@
+             return 0;
+ 
+         case WM_SHOWWINDOW:
+-            if (lp == 0) {
++            if (lp == 0 && !s->revealing) {
+                 bool now_hidden = (wp == FALSE);
+                 if (now_hidden != s->hidden) {
+                     s->hidden = now_hidden;
+@@ -2054,6 +2094,22 @@
+             if (!s->uses_dcomp) return 1;
+             return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
+ 
++        case WM_ENTERSIZEMOVE:
++        case WM_ENTERMENULOOP:
++            win_hold(hwnd, true);
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++
++        case WM_EXITSIZEMOVE:
++        case WM_EXITMENULOOP:
++            win_hold(hwnd, false);
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++
++        case WM_TIMER:
++            if (wp != WIN_HELD_TIMER) return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++            ui_host_borrow_end(&wb);
++            win_breathe();
++            return 0;
++
+         case WM_NCHITTEST:
+             if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) {
+                 return HTTRANSPARENT;
+@@ -2323,6 +2379,9 @@
+                 };
+                 dispatch_live_resize(s, ev);
+             }
++            // The new size is on the screen before Windows goes on to the next.
++            ui_host_borrow_end(&wb);
++            win_breathe();
+             return 0;
+         }
+ 
+@@ -3417,7 +3476,7 @@
+     return UI_WIN_SPACE_PASS;
+ }
+ 
+-static void pump_win_messages(void) {
++static void pump_win_messages_here(void) {
+     MSG msg;
+     while (PeekMessageW(&msg, NULL, 0u, 0u, PM_REMOVE)) {
+         if (msg.message == WM_QUIT) {
+@@ -3462,6 +3521,32 @@
+     }
+ }
+ 
++static void CALLBACK win_pump_fiber(void *none) {
++    (void)none;
++    for (;;) {
++        pump_win_messages_here();
++        SwitchToFiber(tl_win_home);
++    }
++}
++
++/// Whether messages have a stack of their own. Made when first needed.
++static bool win_pump_ready(void) {
++    if (tl_win_pump) return true;
++    if (!IsThreadAFiber() && !ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH)) return false;
++    tl_win_pump = CreateFiberEx(0x10000u, 0x200000u, FIBER_FLAG_FLOAT_SWITCH, win_pump_fiber, NULL);
++    return tl_win_pump != NULL;
++}
++
++static void pump_win_messages(void) {
++    // Already there, or there is none: as it always was.
++    if (!win_pump_ready() || GetCurrentFiber() == tl_win_pump) {
++        pump_win_messages_here();
++        return;
++    }
++    tl_win_home = GetCurrentFiber();
++    SwitchToFiber(tl_win_pump);
++}
++
+ // -----------------------------------------------------------------------------
+ // Windows internal helper exports (declared in ui_win.h)
+ // -----------------------------------------------------------------------------
+@@ -3530,6 +3615,23 @@
+     return 1u;
+ }
+ 
++// Draws the window buttons in the app's own look: glyphs from one of its fonts (first_cp is minimize,
++// then maximize and restore) and 0xRRGGBB colors at rest, pointed at, and for close.
++uint32_t blood_win_set_caption_look(
++    void *hwnd, uint32_t face, uint32_t first_cp, uint32_t close_cp, uint32_t ink, uint32_t on_ink,
++    uint32_t on_fill, uint32_t close_ink, uint32_t close_fill, uint32_t quiet
++) {
++    if (!hwnd || face >= UI_FACE_SLOTS || first_cp < 0x800u || first_cp > 0xFFFDu || close_cp < 0x800u || close_cp > 0xFFFFu) return 0u;
++    UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
++    WinShell *s = borrow_shell_for_hwnd((HWND)hwnd, &wb.handle);
++    wb.ptr = s;
++    if (!s || s->headless || !s->hwnd || ui_shell_core_is_closing(&s->core)) return 0u;
++    if (s->owner_tid != GetCurrentThreadId() || !s->unified_toolbar) return 0u;
++    s->cap_look = (WinCaptionLook){ true, quiet != 0u, face, first_cp, close_cp, ink, on_ink, on_fill, close_ink, close_fill };
++    win_notify_caption_change(s);
++    return 1u;
++}
++
+ uint32_t blood_win_set_titlebar(
+     void *hwnd, float height_pt, uint32_t flags,
+     const float *client_rects_xywh, uint32_t rect_count
+@@ -4301,7 +4403,9 @@
+     }
+ 
+     if (ui_shell_core_is_closing(&s->core)) return 0uLL;
+-    pump_win_messages();
++    // While something is held, going there waits for Windows. Whoever only asks what is new draws first.
++    bool ask_only = tl_win_held != 0u && wait_ms == 0uLL;
++    if (!ask_only) pump_win_messages();
+     if (ui_shell_core_is_closing(&s->core)) return 0uLL;
+ 
+     uint64_t now = mono_ns();
+@@ -4425,7 +4529,7 @@
+                 ui_host_table_end_borrow(&g_shells, sib_ids[k]);
+             }
+         }
+-        pump_win_messages();
++        if (!ask_only) pump_win_messages();
+         if (ui_shell_core_is_closing(&s->core)) return 0uLL;
+     }
+ 
+@@ -4448,6 +4552,8 @@
+     UiLiveEventFn on_live, uint64_t ctx
+ ) {
+     if (!ev_buf || ev_cap == 0uLL || tl_win_in_live_cb) return 0uLL;
++    // The program itself goes on while an edge is held, so nobody has to stand in for it.
++    if (win_pump_ready()) on_live = NULL;
+     bool entered = on_live && win_live_enter(host);
+ 
+     UiLiveEventFn prev_fn = tl_win_live_fn;
+@@ -5158,19 +5264,30 @@
+     const uint32_t no_clip = UI_NO_CLIP;
+ 
+     for (uint32_t i = 0u; i < 3u; i++) {
+-        float bx = ww - (float)(3u - i) * WIN_CAPTION_BTN_W;
+-        if (bx + WIN_CAPTION_BTN_W <= 0.0f) continue;
++        WinRectF br = win_caption_rect(s, i, ww);
++        float bx = br.x;
++        if (bx + br.w <= 0.0f) continue;
+         int ht = k_hts[i];
+         bool is_close = (ht == HTCLOSE);
+         bool pressed = (s->nc_pressed == ht);
+         bool hovered = (s->nc_hover == ht) || pressed;
++        const WinCaptionLook *look = &s->cap_look;
++        // In quiet, they only show while one of them is pointed at.
++        if (look->set && look->quiet && s->nc_hover == 0 && s->nc_pressed == 0) continue;
+ 
+         if (hovered) {
+             QuadInst q;
+             memset(&q, 0, sizeof(q));
+-            q.rect = (blood_f32x4){ bx, 0.0f, WIN_CAPTION_BTN_W, WIN_CAPTION_BTN_H };
++            q.rect = (blood_f32x4){ bx, br.y, br.w, br.h };
+             q.flags = UI_FLAG_OVERLAY | (band << UI_FLAG_DRAW_BAND_SHIFT);
+-            if (is_close) {
++            if (look->set) {
++                uint32_t c = is_close ? look->close_fill : look->on_fill;
++                q.radii = ui_f16x4(7.0f, 7.0f, 7.0f, 7.0f);
++                q.fill = ui_f16x4(
++                    ui_win_srgb_to_lin((uint8_t)(c >> 16)), ui_win_srgb_to_lin((uint8_t)(c >> 8)),
++                    ui_win_srgb_to_lin((uint8_t)c), 1.0f
++                );
++            } else if (is_close) {
+                 // Windows 11 close hover #C42B1C (90% alpha when pressed), linear premultiplied.
+                 float a = pressed ? 0.90f : 1.0f;
+                 q.fill = ui_f16x4(
+@@ -5194,6 +5311,12 @@
+ 
+         bool use_fluent = has_icon_face && ui_text_has_icon_glyph(txt, cps[i]);
+         const char *glyph = use_fluent ? fluent[i] : fallback[i];
++        char own[4] = { 0 };
++        if (look->set) {
++            uint32_t cp = i == 2u ? look->close_cp : look->first_cp + (i == 0u ? 0u : (zoomed ? 2u : 1u));
++            own[0] = (char)(0xE0u | (cp >> 12)); own[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); own[2] = (char)(0x80u | (cp & 0x3Fu));
++            glyph = own;
++        }
+         size_t gl = strlen(glyph);
+         if (et + gl > 16u) continue;
+         memcpy(cf->text + cf->tlen + et, glyph, gl);
+@@ -5223,6 +5346,13 @@
+             tr.rgba[0] = 255u; tr.rgba[1] = 255u; tr.rgba[2] = 255u;
+             tr.rgba[3] = pressed ? 196u : ((active || hovered) ? 255u : 110u);
+         }
++        if (look->set) {
++            uint32_t c = !hovered ? look->ink : (is_close ? look->close_ink : look->on_ink);
++            tr.rect = (blood_f32x4){ bx, br.y + (br.h - 24.0f) * 0.5f, br.w, 24.0f };
++            tr.size_milli = win_pack_size_milli(18.0f);
++            tr.face = (uint8_t)look->face;
++            tr.rgba[0] = (uint8_t)(c >> 16); tr.rgba[1] = (uint8_t)(c >> 8); tr.rgba[2] = (uint8_t)c; tr.rgba[3] = 255u;
++        }
+         cf->runs[cf->rn + er++] = tr;
+         et += gl;
+     }
+@@ -5527,6 +5657,15 @@
+                 (void)DwmFlush();
+             }
+             (void)DwmFlush();
++            if (!s->is_overlay && !s->is_panel && !IsIconic(s->hwnd) && !IsZoomed(s->hwnd)) {
++                // Shown again with its first picture ready, so that Windows opens it with its usual animation.
++                bool non_act = win_shell_non_activating(s) || !s->pending_activate;
++                s->revealing = true;
++                (void)ShowWindow(s->hwnd, SW_HIDE);
++                if (win_shell_alive(s)) set_shell_cloaked(s, false);
++                if (win_shell_alive(s)) (void)ShowWindow(s->hwnd, non_act ? SW_SHOWNOACTIVATE : SW_SHOW);
++                s->revealing = false;
++            }
+             set_shell_cloaked(s, false);
+             if (s->pending_activate) {
+                 s->pending_activate = false;
+--- a/pkg/ui/win/text_win.c
++++ b/pkg/ui/win/text_win.c
+@@ -67,7 +67,8 @@
+     UI_OPSZ_SMALL   = 0u, // < 12.0 pt    -> opsz = 8.0
+     UI_OPSZ_TEXT    = 1u, // 12..<20.0 pt -> opsz = 10.5 (slot->face)
+     UI_OPSZ_DISPLAY = 2u, // >= 20.0 pt   -> opsz = 36.0
+-    UI_OPSZ_COUNT   = 3u,
++    UI_OPSZ_FILE    = 3u, // Tide: a font file with sizes of its own: 3 + half points from 6 to 72
++    UI_OPSZ_COUNT   = 3u + 133u,
+ } UiOpszBucket;
+ 
+ typedef struct FaceSlot {
+@@ -81,6 +82,9 @@
+     uint16_t               face_id;
+     bool                   opsz_tried[UI_OPSZ_COUNT];
+     bool                   has_opsz;    // True on default Segoe UI Variable sans slots
++    bool                   file_opsz;   // Tide: a font file that has an opsz axis
++    bool                   from_file;
++    bool                   tight;       // Letters a hundredth of their size closer, for titles
+     bool                   axis_weight; // True when face uses a variable wght axis override
+     bool                   set;
+ } FaceSlot;
+@@ -643,6 +647,10 @@
+ }
+ 
+ static uint32_t slot_opsz_bucket(const FaceSlot *slot, float size_pt) {
++    if (slot && slot->file_opsz && isfinite(size_pt)) {
++        float at = size_pt < 6.0f ? 6.0f : (size_pt > 72.0f ? 72.0f : size_pt);
++        return UI_OPSZ_FILE + (uint32_t)roundf((at - 6.0f) * 2.0f);
++    }
+     if (!slot || !slot->has_opsz || !isfinite(size_pt)) return UI_OPSZ_TEXT;
+     if (size_pt < 12.0f) return UI_OPSZ_SMALL;
+     if (size_pt < 20.0f) return UI_OPSZ_TEXT;
+@@ -651,10 +659,10 @@
+ 
+ static IDWriteFontFace *slot_face_for_bucket(FaceSlot *slot, uint32_t bucket) {
+     if (!slot || !slot->face) return NULL;
+-    if (!slot->has_opsz || bucket == UI_OPSZ_TEXT || bucket >= UI_OPSZ_COUNT) return slot->face;
++    if ((!slot->has_opsz && !slot->file_opsz) || bucket == UI_OPSZ_TEXT || bucket >= UI_OPSZ_COUNT) return slot->face;
+     if (!slot->opsz_tried[bucket]) {
+         slot->opsz_tried[bucket] = true;
+-        FLOAT target = (bucket == UI_OPSZ_SMALL) ? 8.0f : 36.0f;
++        FLOAT target = bucket >= UI_OPSZ_FILE ? 6.0f + (float)(bucket - UI_OPSZ_FILE) * 0.5f : (bucket == UI_OPSZ_SMALL) ? 8.0f : 36.0f;
+         slot->opsz_face[bucket] = create_variable_axis_face(
+             slot->face, DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, target, 0.05f
+         );
+@@ -917,6 +925,12 @@
+     out->style = fstyle;
+     out->collection = col; // Takes ownership of col1 ref.
+     out->face = face;
++    out->from_file = true;
++    for (int at = 0; at < 2 && !out->file_opsz; at++) {
++        IDWriteFontFace *other = create_variable_axis_face(face, DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, at ? 72.0f : 8.0f, 0.05f);
++        out->file_opsz = other != NULL;
++        DW_RELEASE(other);
++    }
+     face->lpVtbl->GetMetrics(face, &out->metrics);
+     out->face_id = intern_face(t, face, NULL);
+     out->set = true;
+@@ -1114,6 +1128,8 @@
+ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
+     if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS || !spec || spec_len == 0u || spec_len >= PATH_CAP) return false;
+     if (memchr(spec, 0, (size_t)spec_len) != NULL) return false;
++    bool tight = spec_len > 6u && memcmp(spec, "tight:", 6u) == 0;
++    if (tight) { spec += 6; spec_len -= 6u; }
+     WCHAR wspec[PATH_CAP];
+     uint32_t wlen = 0u;
+     if (!utf8_to_utf16_buf(spec, spec_len, wspec, PATH_CAP, &wlen) || wlen == 0u) return false;
+@@ -1135,6 +1151,7 @@
+     if (t->slots[face].set) drop_slot(&t->slots[face]);
+     t->slot_rev[face]++;
+     t->atlas_full = true;
++    found.tight = tight;
+     if (ok) t->slots[face] = found;
+     return ok;
+ }
+@@ -1547,6 +1564,13 @@
+                     uint32_t max_g = (rlen * 3u) / 2u + 16u;
+                     if (max_g > SHAPE_CALL_GLYPH_MAX) max_g = SHAPE_CALL_GLYPH_MAX;
+ 
++                    // Tide: figures that stand on the line and are all as wide (lnum, tnum), and what is on when nothing is asked for.
++                    static const struct { UINT32 tag, on; } FIGURES[8] = { { 0x6D756E6Cu, 1u }, { 0x6D756E74u, 1u }, { 0x6E72656Bu, 1u }, { 0x6167696Cu, 1u }, { 0x67696C63u, 1u }, { 0x746C6163u, 1u }, { 0x6B72616Du, 1u }, { 0x6B6D6B6Du, 1u } };
++                    static const struct { const void *list; UINT32 n; } FIGURE_SET = { FIGURES, 8u };
++                    const void *feat_ptrs[1] = { &FIGURE_SET };
++                    const void **feats = slot->from_file ? feat_ptrs : NULL;
++                    UINT32 feat_len = rlen;
++
+                     UINT32 actual = 0u;
+                     HRESULT hrg = E_OUTOFMEMORY;
+                     for (;;) {
+@@ -1559,7 +1583,7 @@
+                         actual = 0u;
+                         hrg = t->analyzer->lpVtbl->GetGlyphs(
+                             t->analyzer, wstr + rstart, rlen, run_face, FALSE, FALSE,
+-                            &sink.runs[si].sa, L"", NULL, NULL, NULL, 0u,
++                            &sink.runs[si].sa, L"", NULL, feats, feats ? &feat_len : NULL, feats ? 1u : 0u,
+                             max_g, t->sh_cmap, t->sh_tprops, t->sh_gids, t->sh_gprops, &actual
+                         );
+                         if (hrg == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) && max_g < SHAPE_CALL_GLYPH_MAX) {
+@@ -1575,11 +1599,13 @@
+                     HRESULT hrp = t->analyzer->lpVtbl->GetGlyphPlacements(
+                         t->analyzer, wstr + rstart, t->sh_cmap, t->sh_tprops, rlen,
+                         t->sh_gids, t->sh_gprops, actual, run_face, run_em_quant,
+-                        FALSE, FALSE, &sink.runs[si].sa, L"", NULL, NULL, 0u,
++                        FALSE, FALSE, &sink.runs[si].sa, L"", feats, feats ? &feat_len : NULL, feats ? 1u : 0u,
+                         t->sh_advs, t->sh_offs
+                     );
+                     if (FAILED(hrp)) { complete = false; continue; }
+ 
++                    if (slot->tight) for (UINT32 gi = 0u; gi < actual; gi++) t->sh_advs[gi] -= 0.01f * run_em_quant;
++
+                     uint32_t ng = actual;
+                     if (ng > SHAPE_MAX - out_n) {
+                         ng = SHAPE_MAX - out_n;
+--- a/pkg/ui/window/core.blood
++++ b/pkg/ui/window/core.blood
+@@ -197,6 +197,8 @@
+     priv has_auto_loose: bool = false
+     /// True while `sync_moving_run_loose` has stamped `1.0` into `fb.runs` awaiting `restore_auto_loose`.
+     priv loose_applied: bool = false
++    /// Moving text stays on the pixel grid instead of being softened between pixels.
++    sharp_moves: bool = false
+     /// Per-slot (`ImageId.raw - 1`) ghost-image invalidation watermark on the shared
+     /// `next_image_stamp()` clock; snapshots with `stamp <= entry` are skipped.
+     priv image_invalid_seq: Vec<u64> = []
+--- a/pkg/ui/window/shell.blood
++++ b/pkg/ui/window/shell.blood
+@@ -198,6 +198,10 @@
+     ui.WindowHost.set_theme(h, ui.engine.shell_flag(theme is ui.tokens.Theme.Light)) == 1u64
+ }
+ 
++/// Whether text that moves stays as sharp as text at rest, going by whole pixels up and down and by quarters sideways, instead of being softened until it stops.
++@budget(max_heap_allocs: 0)
++pub fn Window.keep_sharp(mut sh: ui.Window, on: bool) { sh.core.sharp_moves = on }
++
+ /// Sets the window stacking level (`WindowLevel`); false when closed or rejected.
+ @budget(max_heap_allocs: 0)
+ pub fn Window.set_window_level(mut sh: ui.Window, level: ui.WindowLevel) -> bool needs { ui.WindowHost } {
+@@ -1230,7 +1234,7 @@
+     let onscreen = (req_flags & ui.PRESENT_OFFSCREEN) == 0u64
+     if onscreen {
+         flush_overlay_hits(mut sh)
+-        sh.core.sync_moving_run_loose(animating)
++        sh.core.sync_moving_run_loose(animating && !sh.core.sharp_moves)
+     }
+     let (eff_kind, extra_flags) = sh.core.resolve_submit(kind, req_flags)
+     let tris = sh.core.fb.tris.len()

@@ -1,0 +1,174 @@
+/// The marks in a line: what they make of the words, and which are out of sight.
+/// A mark shows only while the caret is at what it belongs to.
+namespace tide
+
+/// What stands in for a part of a line.
+@derive(Copy, Eq, Show)
+pub enum As { Text, Gone, Dot, Box, Ticked, Bar, Rule, Tab }
+
+/// Part of a line in one look. Colors: 0 ink, 1 page, 2 tag, 3 person, 4 soft, 5 faint, 6 lit.
+@derive(Copy, Eq)
+pub struct Span { a: u64, b: u64, color: u8 = 0, bold: bool = false, slant: bool = false, struck: bool = false, under: bool = false, code: bool = false, show: As = As.Text }
+
+/// The caret is in some other line.
+const AWAY: u64 = 1000000000000
+
+const CODE: u8 = 6
+/// The lines around a block of code.
+const OPEN: u8 = 10
+const SHUT: u8 = 11
+const RULE: u8 = 7
+const PHOTO: u8 = 9
+
+/// 1 to 3 are headings, 4 a quote, 5 a to-do that is done.
+pub fn row_kind(line: str) -> u8 {
+    let hashes: u64 = 0
+    while hashes < line.len() && line.byte(hashes) == '#' { hashes += 1 }
+    if hashes > 0 && hashes < 7 && hashes < line.len() && line.byte(hashes) == ' ' { return if hashes > 3 { 3 } else { hashes.to_u8() } }
+    if line.starts_with("> ") { return 4 }
+    if lead(line).show is .Ticked { return 5 }
+    let t = line.trim()
+    if t == "---" || t == "***" || t == "___" { RULE } else { 0 }
+}
+
+/// What a line of a list or a quote starts with.
+fn lead(line: str) -> Span {
+    let a: u64 = 0
+    while a < line.len() && (line.byte(a) == ' ' || line.byte(a) == 9) { a += 1 }
+    let rest = line[a..line.len()]
+    if a == 0 && rest.starts_with("> ") { return Span { a, b: 2, show: .Bar } }
+    if rest.starts_with("- [ ] ") { return Span { a, b: a + 6, show: .Box } }
+    if rest.starts_with("- [x] ") || rest.starts_with("- [X] ") { return Span { a, b: a + 6, show: .Ticked } }
+    if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") { return Span { a, b: a + 2, show: .Dot } }
+    let i = a
+    while i < line.len() && i < a + 4 && line.byte(i) >= '0' && line.byte(i) <= '9' { i += 1 }
+    if i > a && line[i..line.len()].starts_with(". ") { return Span { a, b: i + 2 } }
+    Span { a: 0, b: 0 }
+}
+
+/// Cuts a line into parts that each look one way. Together they are the whole line again.
+pub fn spans(line: str, kind: u8, ca: u64, cb: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let all = line.len()
+    if all == 0 { return out }
+    if kind == CODE { in_code(line, 0, all, 0, mut out); return out }
+    if kind == OPEN || kind == SHUT { out.push(Span { a: 0, b: all, color: 5, code: true, show: if touched(0, all, ca, cb) { .Text } else { .Gone } }); return out }
+    if kind == RULE { out.push(Span { a: 0, b: all, color: 5, show: if touched(0, all, ca, cb) { .Text } else { .Rule } }); return out }
+    let from: u64 = 0
+    if kind >= 1 && kind <= 3 {
+        while line.byte(from) == '#' { from += 1 }
+        from += 1
+        out.push(Span { a: 0, b: from, color: 5, show: if touched(0, all, ca, cb) { .Text } else { .Gone } })
+    } else {
+        let l = lead(line)
+        if l.b > 0 {
+            from = l.b
+            if l.a > 0 { out.push(Span { a: 0, b: l.a }) }
+            let inside = if l.show is .Bar { touched(0, all, ca, cb) } else { ca != AWAY && ca < l.b }
+            out.push(if inside || l.show is .Text { Span { color: if l.show is .Bar { 5 } else { 4 }, show: .Text, ..l } } else { l })
+        }
+    }
+    let base = Span { a: 0, b: 0, color: match kind { 1 | 2 | 3 => 6, 4 => 4, 5 => 5, _ => 0 }, slant: kind == 4, struck: kind == 5 }
+    within(line, from, all, base, pieces(line), ca, cb, mut out)
+    out
+}
+
+/// Part of a line of code. A tab is only room.
+priv fn in_code(line: str, a: u64, b: u64, color: u8, mut out: Vec<Span>) {
+    let from = a
+    for i in a..b {
+        if line.byte(i) != 9 { continue }
+        if i > from { out.push(Span { a: from, b: i, color, code: true }) }
+        out.push(Span { a: i, b: i + 1, code: true, show: .Tab })
+        from = i + 1
+    }
+    if b > from { out.push(Span { a: from, b, color, code: true }) }
+}
+
+/// The parts of the line a row is of, with code in its colors.
+fn looks(line: str, r: Row) -> Vec<Span> {
+    if r.kind != CODE || r.ink.lang == 0 { return spans(line, r.kind, r.ca, r.cb) }
+    let out: Vec<Span> = []
+    let at: u64 = 0
+    for d in dabs(line, r.ink).0 {
+        in_code(line, at, d.a, 0, mut out)
+        in_code(line, d.a, d.b, d.color, mut out)
+        at = d.b
+    }
+    in_code(line, at, line.len(), 0, mut out)
+    out
+}
+
+fn touched(a: u64, b: u64, ca: u64, cb: u64) -> bool { ca != AWAY && cb >= a && ca <= b }
+
+priv fn within(line: str, a: u64, b: u64, base: Span, all: Vec<Piece>, ca: u64, cb: u64, mut out: Vec<Span>) {
+    let from = a
+    let i = a
+    while i < b {
+        let c = line.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '[' || c == '@' || c == '#' {
+            let hit: Option<Piece> = .None
+            for p in all { if p.a == i && p.b <= b && p.kind is .Page | .Person | .Tag { hit = .Some(p) } }
+            if hit is .Some(p) {
+                if i > from { out.push(Span { a: from, b: i, ..base }) }
+                if p.kind is .Page {
+                    let at = touched(p.a, p.b, ca, cb)
+                    let color: u8 = if at { 5 } else { 1 }
+                    out.push(Span { a: p.a, b: p.a + 2, color, show: if at { .Text } else { .Gone }, ..base })
+                    out.push(Span { a: p.a + 2, b: p.b - 2, color: 1, ..base })
+                    out.push(Span { a: p.b - 2, b: p.b, color, show: if at { .Text } else { .Gone }, ..base })
+                } else { out.push(Span { a: p.a, b: p.b, color: if p.kind is .Tag { 2 } else { 3 }, ..base }) }
+                i = p.b
+                from = i
+                continue
+            }
+        }
+        // Where the marks around some words are: how long the first is, and where the last starts and ends.
+        let (n, shut, end, inner) = if c == '[' {
+            match address(line, i, b) { .Some(at) => (1u64, at.0, at.1, Span { color: 2, under: true, ..base }), .None => (0u64, i, i, base) }
+        } else if c == '`' {
+            let to = line.find_sub_in(i + 1, b, "`") ?? i
+            if to > i + 1 { (1u64, to, to + 1, Span { code: true, ..base }) } else { (0u64, i, i, base) }
+        } else if c == '*' || c == '_' || c == '~' {
+            let (n, to) = pair_of(line, i, b, c)
+            (n, to, to + n, if c == '~' { Span { struck: true, color: 5, ..base } } else if n == 2 { Span { bold: true, ..base } } else { Span { slant: true, ..base } })
+        } else { (0u64, i, i, base) }
+        if n == 0 { i += 1; if c == '*' || c == '_' || c == '~' { while i < b && line.byte(i) == c { i += 1 } }; continue }
+        if i > from { out.push(Span { a: from, b: i, ..base }) }
+        let show = if touched(i, end, ca, cb) { As.Text } else { As.Gone }
+        out.push(Span { a: i, b: i + n, color: 5, show, ..base })
+        if inner.code { out.push(Span { a: i + n, b: shut, ..inner }) } else { within(line, i + n, shut, inner, all, ca, cb, mut out) }
+        out.push(Span { a: shut, b: end, color: 5, show, ..base })
+        i = end
+        from = end
+    }
+    if from < b { out.push(Span { a: from, b, ..base }) }
+}
+
+/// For `[words](address)` starting at `i`: where the words end, and where all of it does.
+fn address(line: str, i: u64, b: u64) -> Option<(u64, u64)> {
+    let mid = line.find_sub_in(i + 1, b, "](") ?? i
+    if mid <= i + 1 || line[i + 1..mid].contains("[") { return .None }
+    let end = line.find_sub_in(mid + 2, b, ")") ?? mid
+    if end > mid + 2 { .Some((mid, end + 1)) } else { .None }
+}
+
+/// Finds what ends `**bold**`, `*italic*`, `_italic_` or `~~struck~~`: how long the mark is, and where the last one starts.
+priv fn pair_of(line: str, i: u64, b: u64, c: u8) -> (u64, u64) {
+    let run = i
+    while run < b && line.byte(run) == c { run += 1 }
+    let n: u64 = if run - i >= 2 { 2 } else { 1 }
+    if run - i > 3 || run >= b || line.byte(run) <= 32 || c == '~' && n != 2 { return (0, i) }
+    if c == '_' && i > 0 && word_at(line, i - 1) { return (0, i) }
+    let j = run
+    while j < b {
+        if line.byte(j) != c { j += 1; continue }
+        let end = j
+        while end < b && line.byte(end) == c { end += 1 }
+        let fits = if n == 2 { end - j >= 2 } else { end - j != 2 }
+        if fits && line.byte(j - 1) > 32 && !(c == '_' && end < line.len() && word_at(line, end)) { return (n, end - n) }
+        j = end
+    }
+    (0, i)
+}

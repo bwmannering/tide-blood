@@ -1,0 +1,903 @@
+/// The rest of what is drawn: the calendar, the note beside, the small menus, and the export, cloud and vault pages.
+namespace tide
+
+pub fn App.pane_x(s: App) -> f32 { s.side_w() + (if s.right { s.room_w() - s.pane_w() } else { 0.0 }) }
+
+/// Whether a row belongs to the line the caret is in.
+fn same_line(s: App, r: Row) -> bool { s.caret_row >= s.rows.len() || r.line == s.rows[s.caret_row].line }
+
+fn hue(t: Theme, c: u32, quiet: bool) -> ui.Color { ink(if quiet { mix(t.back, c, 0.35) } else { c }) }
+
+/// What a block of code stands on, drawn in one piece with the first of its rows in sight. It is under what is selected, so it comes before that.
+fn bed(s: App, t: Theme, all: Vec<Row>, i: u64, first: bool, quiet: bool, mut v: ui.View<Msg>) {
+    if !is_code(all[i].kind) || !first && all[i].kind != OPEN { return }
+    let edge = std.f32.round(4.0 * s.unit)
+    let round: f32 = 10.0
+    let over = if all[i].kind == OPEN { edge } else { 0.0 }
+    let high = 0.0 - over
+    for k in i..all.len() {
+        if !is_code(all[k].kind) || k > i && all[k].kind == OPEN { break }
+        high += all[k].h
+        if all[k].kind == SHUT { high -= edge; break }
+    }
+    let top = if over > 0.0 { round } else { 0.0 }
+    v.col("bed", ui.Box { h: .Fixed(over + high) }) { mut v =>
+        v.spacer("over", .Fill, .Fixed(over))
+        v.rect("g", ui.Box { h: .Fixed(high), style: v.style(ui.Style { bg: .Some(hue(t, t.dim, quiet)), radii: .Some(ui.CornerRadii { tl: top, tr: top, br: round, bl: round }) }) })
+    }
+}
+
+/// The words of one row, or its photo.
+fn line_words(s: App, t: Theme, r: Row, text: str, quiet: bool, mut v: ui.View<Msg>) {
+    if r.kind == PHOTO {
+        let name = photo_in(text)
+        let p = s.photos.lookup(name) ?? Photo { id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+        if p.w > 0.0 { v.image_styled("photo", s.photo_size(p), p.id, v.style(ui.Style { radius: 8.0, opacity: if quiet { 0.4 } else { 1.0 } })) } else {
+            v.text("lost", if s.photos.lookup(name) is .Some(_) { "Missing photo: $name" } else { "" }, v.style(ui.Style { color: .Some(ink(t.faint)), font: ui.Font.sized(s.size(0), BODY) }))
+        }
+        return
+    }
+    let size = s.size(r.kind)
+    v.row("words", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: r.pad, bottom: 0.0 } }) { mut v =>
+        let all = looks(text, r)
+        if is_code(r.kind) { v.spacer("in", .Fixed(s.set_in(r)), .Fill) }
+        if r.kind == OPEN {
+            let small = v.style(ui.Style { color: .Some(hue(t, t.faint, quiet)), font: ui.Font.sized(13.5 * s.unit, BODY) })
+            if r.ca == AWAY { v.text("lang", lang_name(info_of(text)), small) } else { v.text("lang", text, v.style(ui.Style { color: .Some(hue(t, t.faint, quiet)), font: ui.Font.sized(size * CODE_SIZE, ui.FACE_MONO) })) }
+            v.spacer("wide", .Fill, .Fill)
+            v.text("copy", if s.copied == r.line && s.now < s.copied_till { "Copied" } else { "Copy" }, small)
+            v.spacer("out", .Fixed(16.0 * s.unit), .Fill)
+            return
+        }
+        if !is_code(r.kind) && !r.first && r.hang > 0.0 {
+            if all.len() > 0 && all[0].show is .Bar { bar(s, hue(t, t.line, quiet), r.hang, mut v) } else { v.spacer("hang", .Fixed(r.hang), .Fill) }
+        }
+        let n: u64 = 0
+        let from = r.a - r.line
+        // The space a row ends in takes room but shows nothing.
+        let seen = from + text[from..r.b - r.line].trim_end().len()
+        for p in all {
+            if p.b <= from { continue }
+            if p.a >= seen { break }
+            n += 1
+            match p.show {
+                .Gone => continue
+                .Rule => { v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hue(t, t.line, quiet)) }) }); return }
+                .Bar => { bar(s, hue(t, t.line, quiet), s.stand_in(p, r.kind), mut v); continue }
+                .Dot => { v.row("dot", ui.Box { w: .Fixed(s.stand_in(p, r.kind)), h: .Fill, align: .Center }) { mut v => v.spacer("in", .Fixed(size * 0.2), .Fill); v.rect("d", ui.Box { w: .Fixed(size * 0.32), h: .Fixed(size * 0.32), style: v.style(ui.Style { bg: .Some(hue(t, t.lit, quiet)), radius: size * 0.16 }) }) }; continue }
+                .Box | .Ticked => { box(s, t, p.show is .Ticked, hue(t, t.page, quiet), hue(t, t.faint, quiet), s.stand_in(p, r.kind), size, mut v); continue }
+                .Tab => { v.spacer("tab$n", .Fixed(s.stand_in(p, r.kind)), .Fill); continue }
+                .Text => {}
+            }
+            let color = hue(t, match p.color { 1 => t.page, 2 => t.tag, 3 => t.person, 4 => t.soft, 5 => t.faint, 6 => t.lit, _ => t.ink }, quiet)
+            let words = text[(if p.a > from { p.a } else { from })..(if p.b < seen { p.b } else { seen })]
+            let base = ui.Style { color: .Some(color), font: ui.Font.sized(size * (if p.code { CODE_SIZE } else { 1.0 }), face_for(p, r.kind)) }
+            let style = v.style(base)
+            if p.code && !is_code(r.kind) {
+                // On a ground of its own.
+                v.stack("p$n", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                    v.col("g", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("r", ui.Box { h: .Fixed(size * 1.32), style: v.style(ui.Style { bg: .Some(hue(t, mix(t.back, t.dim, 1.0), quiet)), radius: 4.0 }) }) }
+                    let room = size * CODE_ROOM
+                    v.row("w", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: if p.a >= from { room } else { 0.0 }, right: if p.b <= seen { room } else { 0.0 }, top: 2.0, bottom: 0.0 } }) { mut v => v.text("l", words, style) }
+                }
+                continue
+            }
+            if !p.struck && !p.under { v.text("p$n", words, style); continue }
+            v.stack("p$n", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                v.row("w", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v => v.text("l", words, style) }
+                v.row("s", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: if p.under { size * 0.92 } else { size * 0.12 }, bottom: 0.0 } }) { mut v => v.rect("r", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(color) }) }) }
+            }
+        }
+    }
+}
+
+/// The line beside a quote.
+priv fn bar(s: App, color: ui.Color, wide: f32, mut v: ui.View<Msg>) {
+    v.row("bar", ui.Box { w: .Fixed(wide), h: .Fill }) { mut v => v.rect("b", ui.Box { w: .Fixed(3.0 * s.unit), h: .Fill, style: v.style(ui.Style { bg: .Some(color) }) }) }
+}
+
+priv fn box(s: App, t: Theme, done: bool, full: ui.Color, edge: ui.Color, wide: f32, size: f32, mut v: ui.View<Msg>) {
+    let z = std.f32.round(size * 0.95)
+    let style = v.style(if done { ui.Style { bg: .Some(full), radius: 4.0 * s.unit } } else { ui.Style { border: .Some(edge), border_w: 1.5, radius: 4.0 * s.unit } })
+    v.row("box", ui.Box { w: .Fixed(wide), h: .Fill, align: .Center }) { mut v =>
+        v.stack("b", ui.Box { w: .Fixed(z), h: .Fixed(z), style }) { mut v =>
+            if done {
+                v.canvas("tick", ui.Size { w: z, h: z }) { mut ctx, _ =>
+                    let pen = ui.canvas.StrokeStyle { width: z * 0.13, ink: ink(t.back), caps: ui.CAP_ROUND }
+                    ctx.line(ui.canvas.Pt.new(z * 0.24, z * 0.52), ui.canvas.Pt.new(z * 0.43, z * 0.71), pen)
+                    ctx.line(ui.canvas.Pt.new(z * 0.43, z * 0.71), ui.canvas.Pt.new(z * 0.77, z * 0.3), pen)
+                }
+            }
+        }
+    }
+}
+
+/// An edge that can be dragged. It shows only under the pointer.
+fn edge(s: App, t: Theme, side: bool, x: f32, mut v: ui.View<Msg>) {
+    let top: f32 = if side { 0.0 } else { TABS + 14.0 }
+    let line = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(t.lit, 0.7)), pressed_bg: .Some(ui.Color.from_rgb(t.lit, 0.7)), inherit_hover: true })
+    place(mut v, if side { "edge" } else { "seam" }, x - 4.0, top) { mut v =>
+        v.row("grip", ui.Box { w: .Fixed(8.0), h: .Fixed(std.num.max(0.0, s.h - top - (if side { 0.0 } else { 14.0 }))), justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
+            v.on_drag { e => match e.kind { .Start => .Some(.Edge(side, true, e.x)), .Move => .Some(.Edge(side, false, e.x)), _ => .Some(.EdgeDone) } }
+            v.rect("l", ui.Box { w: .Fixed(2.0), h: .Fill, style: line })
+        }
+    }
+}
+
+/// The note on the other side. A press in it makes it the one being written in.
+fn beside(s: App, t: Theme, k: Kit, mut v: ui.View<Msg>) {
+    let b = match s.beside { .Some(b) => b, .None => return }
+    if s.calm { return }
+    let u = s.unit
+    let wide = s.other_w()
+    let day = is_day(b.title)
+    // Whichever is on the right stands on a ground of its own.
+    let ground = v.style(if s.right { ui.Style {} } else { ui.Style { bg: some(mix(t.back, t.dim, 0.45)), radii: .Some(s.corner()) } })
+    v.col("beside", ui.Box { w: .Fixed(wide), h: if s.stacked() { .Fixed(s.pane_y(OTHER).1) } else { .Fill }, style: ground }) { mut v =>
+        v.scroll("sheet", ui.Box { h: .Fill, style: around(s, OTHER, wide, mut v) }) { mut v =>
+            v.col("top", ui.Box {}) { mut v =>
+                way_up(s, k, s.vault.notes[b.at].folder, mut v)
+                v.row("line", ui.Box { gap: 12.0 }) { mut v =>
+                    v.row("title", ui.Box {}) { mut v => headline(s, k, heading(b.title), if day { t.ink } else { color_of(t, b.title) }, wide, mut v) }
+                    v.row("tools", ui.Box { w: .Hug, gap: 2.0, pad: ui.Insets { left: 0.0, right: 0.0, top: 4.0 * u, bottom: 0.0 } }) { mut v =>
+                        let kept = s.vault.pinned(b.title)
+                        v.button_box("pin", if kept { RIBBON_FULL } else { RIBBON }, .Fixed(32.0), .Fixed(32.0), if kept { k.icon_lit } else { k.icon }, .Do(.Pin(b.title.clone())))
+                        if !s.right { v.button_box("flip", SWAP, .Fixed(32.0), .Fixed(32.0), k.icon, .Flip) }
+                        v.button_box("shut", CROSS, .Fixed(32.0), .Fixed(32.0), k.icon, .CloseBeside)
+                    }
+                }
+                v.row("about", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 24.0 * u } }) { mut v => v.text("under", under(s, b.title, b.mentions, words(b.page.text)), k.faint) }
+            }
+            let high: f32 = 0.0
+            for r in b.rows { high += r.h }
+            v.col("page", ui.Box { h: .Fixed(s.page_h(day, b.that.len() > 0 && b.laid.trim().len() == 0, high)) }) { mut v =>
+                let top = s.rolls[OTHER].at - s.page_y[OTHER] - 300.0
+                let end = top + s.rolls[OTHER].high + 600.0
+                let y: f32 = 0.0
+                let first = true
+                for i in 0..b.rows.len() {
+                    let r = b.rows[i]
+                    if y + r.h < top { y += r.h; continue }
+                    if y > end && s.rolls[OTHER].high > 0.0 { return }
+                    let lead = first
+                    if first { v.spacer("above", .Fill, .Fixed(y)); first = false }
+                    y += r.h
+                    v.stack_ix(i, ui.Box { h: .Fixed(r.h) }) { mut v => bed(s, t, b.rows, i, lead, false, mut v); line_words(s, t, r, b.laid[r.line..r.end], false, mut v) }
+                }
+            }
+            v.on_input { move e => match e.kind {
+                .Down { button: .Left, clicks } => .Send(.Swap(Press { x: e.x, y: e.y, keep: false, twice: clicks == 2, follow: e.mods.cmd }))
+                _ => .Pass
+            } }
+            after(s, t, k, b.links, b.mentions, b.before, b.that, b.title == s.today, mut v)
+        }
+    }
+}
+
+/// Where a row of the page is in the window.
+priv fn App.row_at(s: App, row: u64) -> (f32, f32) {
+    let left = s.pane_x() + std.f32.round((s.pane_w() - s.words_w(s.pane_w())) / 2.0)
+    (left, s.pane_y(PAGE).0 + s.page_y[PAGE] - s.rolls[PAGE].at + s.down_to(row))
+}
+
+/// What could go where the caret is, just under it.
+fn offers(s: App, t: Theme, k: Kit, o: Offer, mut v: ui.View<Msg>) {
+    let u = s.unit
+    let one = 22.5 * u + 8.0
+    let pop = v.style(ui.Style { bg: some(t.dim), border: some(t.line), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(5.0, 5.0), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.33, fade_enter: true, enter_dy: 5.0 })
+    // Only so many at once. The arrows go through the rest, and typing narrows them down.
+    let from: u64 = if o.at >= 10 { o.at - 9 } else { 0 }
+    let to = std.num.min(o.items.len(), from + 10)
+    let high = (to - from).to_f32() * one + 10.0
+    let (left, row) = s.row_at(s.caret_row)
+    let below = row + s.rows[s.caret_row].h
+    let y = if below + high > s.h { row - high - 2.0 } else { below }
+    place(mut v, "offers", std.num.min(left + s.caret_x, s.w - 290.0), y) { mut v =>
+        v.col("pop", ui.Box { w: .Fixed(270.0 * u), style: pop }) { mut v =>
+            for i in from..to {
+                let on = i == o.at && (o.picked || o.blocks)
+                v.row_at("o", i, ui.Box { h: .Fixed(one), gap: 20.0, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 0.0), style: v.style(if on { ui.Style { bg: some(t.lift), radius: 6.0 } } else { ui.Style { hover_bg: some(mix(t.dim, t.lift, 0.6)), radius: 6.0 } }) }) { mut v =>
+                    v.on_click(.Offered(i))
+                    let color = if o.blocks || kind_of(o.items[i].label) is .Page { t.ink } else { color_of(t, o.items[i].label) }
+                    v.text("l", clip(o.items[i].label), v.style(ui.Style { font: set_in(15.0 * u, BODY, 0.0), color: some(color) }))
+                    v.text("d", o.items[i].detail, v.style(ui.Style { font: set_in(13.5 * u, BODY, 0.0), color: some(t.faint) }))
+                }
+            }
+        }
+    }
+    let _ = k
+}
+
+/// A small bar over picked words.
+fn bubble(s: App, t: Theme, mut v: ui.View<Msg>) {
+    let u = s.unit
+    let m = s.marks[0]
+    let (left, row) = s.row_at(m.row)
+    if row < TABS - 20.0 || row > s.h { return }
+    let pop = v.style(ui.Style { bg: some(t.dim), border: some(t.line), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(4.0, 4.0), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.26, fade_enter: true })
+    let high = 22.5 * u + 14.0
+    let y = if row < TABS + high + 8.0 { row + s.rows[m.row].h + 6.0 } else { row - high - 8.0 }
+    place(mut v, "bubble", std.num.min(left + m.x0, s.w - 380.0), y) { mut v =>
+        v.row("pop", ui.Box { w: .Hug, style: pop }) { mut v =>
+            for (label, mark, face) in [("B", "**", BOLD), ("I", "*", SLANT), ("S", "~~", BODY), ("</>", "`", BODY), ("H", "# ", BODY), ("\u{201c}", "> ", BODY), ("[[ ]]", "[[", BODY)] {
+                let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: some(t.lift), color: some(t.ink), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), font: centered(15.0 * u, face, 0.0) })
+                v.button_box(label, label, if label.len() > 3 || label == "</>" { .Hug } else { .Fixed(32.0 * u) }, .Fixed(22.5 * u + 6.0), style, .Mark(mark.clone()))
+            }
+        }
+    }
+}
+
+/// Goes from 0 to 1 the way a curve with these two handles does.
+fn ease(p: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    if p <= 0.0 { return 0.0 }
+    if p >= 1.0 { return 1.0 }
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    let t: f32 = p
+    for _ in 0..14u64 {
+        let x = 3.0 * (1.0 - t) * (1.0 - t) * t * x1 + 3.0 * (1.0 - t) * t * t * x2 + t * t * t
+        if x < p { lo = t } else { hi = t }
+        t = (lo + hi) / 2.0
+    }
+    3.0 * (1.0 - t) * (1.0 - t) * t * y1 + 3.0 * (1.0 - t) * t * t * y2 + t * t * t
+}
+
+/// How far a week is from its place in the month, some seconds into the change. Each sets off a little after the one above.
+fn slid(flow: f32, way: f32, coming: bool, row: f32, wide: f32) -> f32 {
+    let p = ease((flow - row * 0.034) / 0.52, 0.4, 0.0, 0.15, 1.0)
+    (if coming { 1.0 - p } else { 0.0 - p }) * wide * way
+}
+
+/// How a day rises and dips on the way, each a little after the one before it.
+priv fn swell(flow: f32, row: f32, lag: f32) -> f32 {
+    let p = (flow - row * 0.034 - lag * 0.024) / 0.6
+    if p <= 0.0 || p >= 1.0 { return 0.0 }
+    let (a, b, from, to) = if p < 0.3 { (0.0f32, 0.3f32, 0.0f32, -5.0f32) } else if p < 0.68 { (0.3f32, 0.68f32, -5.0f32, 3.0f32) } else { (0.68f32, 1.0f32, 3.0f32, 0.0f32) }
+    from + (to - from) * ease((p - a) / (b - a), 0.42, 0.0, 0.58, 1.0)
+}
+
+/// One thing to press in the calendar, filled like a glass with how much was written. A dot says that only other notes are from then.
+priv struct Cell { label: str, full: f32, made: bool, today: bool, later: bool, here: bool }
+
+priv fn App.cell(s: App, at: std.time.Date) -> Cell {
+    let name = day_name(at)
+    let long = if s.vault.find(name) is .Some(i) { s.vault.notes[i].text.trim().len() } else { 0 }
+    let full: f32 = if long == 0 { 0.0 } else if long < 200 { 0.28 } else if long < 600 { 0.48 } else if long < 1500 { 0.72 } else { 1.0 }
+    Cell { label: "${at.day.to_u64()}", full, made: long == 0 && s.vault.made_on.contains(name), today: name == s.today, later: name > s.today, here: s.view is .Note(x) && x == name }
+}
+
+priv fn glass(s: App, t: Theme, c: Cell, name: str, wide: f32, high: f32, move msg: Msg, mut v: ui.View<Msg>) {
+    let (water, _) = t.water()
+    let base = if c.here { ui.Style { bg: some(t.lit) } } else if c.full > 0.0 { ui.Style { bg: some(mix(t.dim, water, 0.13)) } } else { ui.Style { hover_bg: some(t.lift) } }
+    v.stack(name, ui.Box { w: .Fixed(wide), h: .Fixed(high), style: v.style(ui.Style { radius: 10.0, clip_children: true, ..base }) }) { mut v =>
+        v.on_click(msg.clone())
+        if c.full > 0.0 && !c.here { v.col("in", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("w", ui.Box { h: .Fixed(high * c.full), style: v.style(ui.Style { bg: some(mix(t.dim, water, 0.4)) }) }) } }
+        let color = if c.here { t.dim } else if c.today { t.lit } else if c.full > 0.0 { t.ink } else if c.later { mix(t.dim, t.faint, 0.6) } else { t.faint }
+        v.row("n", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("l", c.label, v.style(ui.Style { font: set_in(14.0 * s.unit, if c.here || c.today { BOLD } else { BODY }, 0.0), color: some(color), hover_color: some(if c.here || c.today { color } else { t.ink }), inherit_hover: true }))
+        }
+        if c.today || c.made { v.col("d", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 3.0 } }) { mut v => v.rect("o", ui.Box { w: .Fixed(4.0), h: .Fixed(4.0), style: v.style(ui.Style { bg: some(if c.made && !c.today && !c.here { t.page } else { color }), radius: 2.0 }) }) } }
+    }
+}
+
+/// Whether a note was made in a month or a year, by how its days start.
+priv fn made_in(v: Vault, part: str) -> bool {
+    for (day, _) in v.made_on.entries() { if day.starts_with(part) { return true } }
+    false
+}
+
+fn calendar(s: App, t: Theme, k: Kit, mut v: ui.View<Msg>) {
+    let u = s.unit
+    let year = s.month.year.to_i64()
+    let start = year - year % 12
+    v.row("month", ui.Box { align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 8.0 * u, bottom: 0.0 } }) { mut v =>
+        v.row("name", ui.Box { h: .Fixed(26.25 * u + 4.0), align: .Baseline, pad: ui.Insets.xy(10.0, 2.0), gap: 4.0 }) { mut v =>
+            v.on_click(.Span((s.span + 1) % 3))
+            v.text("m", match s.span { 0 => std.time.month_long(s.month.month), 1 => "$year", _ => "$start to ${start + 11}" }, v.style(ui.Style { font: set_in(17.5 * u, HEAD, 0.0), color: some(t.ink) }))
+            if s.span == 0 { v.text("y", "$year", v.style(ui.Style { font: set_in(16.5 * u, BODY, 0.0), color: some(t.faint) })) }
+        }
+        v.button_box("before", LEFT, .Fixed(28.0), .Fixed(28.0), k.icon, .Month(-1))
+        v.button_box("after", RIGHT, .Fixed(28.0), .Fixed(28.0), k.icon, .Month(1))
+    }
+    let wide = s.side_full() - 28.0
+    let one = wide / 7.0
+    if s.span == 0 {
+        v.row("week", ui.Box { h: .Fixed(18.0 * u) }) { mut v =>
+            let small = v.style(ui.Style { font: centered(12.04 * u, BODY, 18.0 * u), color: some(mix(t.dim, t.faint, 0.8)) })
+            let names: [str; 7] = ["S", "M", "T", "W", "T", "F", "S"]
+            for i in 0..7u64 { v.text_box("w$i", names[i], .Fixed(one), .Hug, small) }
+        }
+    }
+    v.spacer("air", .Fill, .Fixed(3.0 * u))
+    if s.span == 0 && s.flow < 1.0 { flowing(s, t, wide, mut v); return }
+    let pitch = 32.0 * u
+    if s.span == 0 {
+        v.col("days", ui.Box { h: .Fixed(weeks(s.month) * pitch), gap: 3.0 * u }) { mut v =>
+            let at = std.time.add_days(s.month, 0 - weekday0(s.month).to_i64())
+            for row in 0..weeks(s.month).to_u64() {
+                v.row_at("week", row, ui.Box { h: .Fixed(29.0 * u) }) { mut v =>
+                    for col in 0..7u64 {
+                        v.row_at("c", col, ui.Box { w: .Fixed(one), justify: .Center }) { mut v =>
+                            if at.month == s.month.month {
+                                let to = View.Note(day_name(at))
+                                glass(s, t, s.cell(at), "d", std.num.min(one, 31.0 * u), 29.0 * u, .Go(to.clone()), mut v)
+                                v.on_input_masked(ui.InputMask.of(.Down)) { move e => pressed(e, to) }
+                            }
+                        }
+                        at = std.time.add_days(at, 1)
+                    }
+                }
+            }
+        }
+        return
+    }
+    let today = date_of(s.today) ?? s.month
+    v.stack("wide", ui.Box { h: .Fixed(5.6 * pitch) }) { mut v =>
+        v.col("rows", ui.Box { gap: 3.0 * u }) { mut v =>
+            for row in 0..3u64 {
+                v.row_at("four", row, ui.Box { h: .Fixed(44.0 * u) }) { mut v =>
+                    for col in 0..4u64 {
+                        let i = row * 4 + col
+                        let y = if s.span == 1 { year } else { start + i.to_i64() }
+                        let part = if s.span == 1 { "$y-${two(i + 1)}-" } else { "$y-" }
+                        let written = s.vault.notes.any({ n => n.day && n.title.starts_with(part) && n.text.trim().len() > 0 })
+                        let first = date_of("$y-${if s.span == 1 { two(i + 1) } else { two(month_no(s.month)) }}-01") ?? s.month
+                        let c = Cell { label: if s.span == 1 { std.time.month_long(first.month)[0..3].clone() } else { "$y" }, full: if written { 0.28 } else { 0.0 }, made: !written && made_in(s.vault, part), today: s.today.starts_with(part), later: day_name(first) > s.today, here: s.view is .Note(x) && x.starts_with(part) && is_day(x) }
+                        v.row_at("c", col, ui.Box { w: .Fixed(wide / 4.0), justify: .Center }) { mut v => glass(s, t, c, "d", wide / 4.0 * 0.94, 44.0 * u, .Jump(first), mut v) }
+                    }
+                }
+            }
+        }
+        v.col("foot", ui.Box { h: .Fill, justify: .End, align: .Center }) { mut v =>
+            v.button_box("now", "This month", .Hug, .Fixed(20.25 * u + 6.0), v.style(ui.Style { bg: some(t.dim), hover_bg: some(t.lift), color: some(t.soft), hover_color: some(t.ink), radius: 8.0, pad: ui.Insets.xy(12.0, 0.0), font: centered(13.5 * u, BODY, 0.0) }), .ThisMonth)
+        }
+    }
+}
+
+/// One month flowing out while the next flows in, week by week.
+priv fn flowing(s: App, t: Theme, wide: f32, mut v: ui.View<Msg>) {
+    let u = s.unit
+    let one = wide / 7.0
+    let cell = std.num.min(one, 31.0 * u)
+    let tall = weeks(s.was_month) + (weeks(s.month) - weeks(s.was_month)) * ease(s.flow / 0.45, 0.3, 0.7, 0.2, 1.0)
+    let clip = v.style(ui.Style { clip_children: true })
+    // Room above for what rises out of the first week.
+    v.stack("flow", ui.Box { h: .Fixed(tall * 32.0 * u), style: clip }) { mut v =>
+        for (month, which) in [(s.was_month, 0u64), (s.month, 1u64)] {
+            let i = weekday0(month)
+            let at = month
+            while at.month == month.month {
+                let col = i % 7
+                let row = (i / 7).to_f32()
+                let x = col.to_f32() * one + (one - cell) / 2.0 + slid(s.flow, s.flow_way, which == 1, row, s.side_full())
+                let lag = if s.flow_way > 0.0 { col } else { 6 - col }
+                let y = row * 32.0 * u + swell(s.flow, row, lag.to_f32()) * u
+                if x > 0.0 - cell && x < wide {
+                    let to = Msg.Go(.Note(day_name(at)))
+                    if x >= 0.0 { place(mut v, "f$which-${at.day.to_u64()}", x, y) { mut v => glass(s, t, s.cell(at), "d", cell, 29.0 * u, to.clone(), mut v) } } else {
+                        // Half gone past the edge: laid out from the right, so what is over hangs out at the left.
+                        place(mut v, "f$which-${at.day.to_u64()}", 0.0, y) { mut v => v.row("half", ui.Box { w: .Fixed(cell + x), h: .Fixed(29.0 * u), style: v.style(ui.Style { direction: .RightToLeft, clip_children: true }) }) { mut v => glass(s, t, s.cell(at), "d", cell, 29.0 * u, to.clone(), mut v) } }
+                    }
+                }
+                i += 1
+                at = std.time.add_days(at, 1)
+            }
+        }
+    }
+}
+
+fn weeks(month: std.time.Date) -> f32 {
+    let days = std.time.days_from_civil(first_of(std.time.add_days(month, 31))) - std.time.days_from_civil(month)
+    ((weekday0(month) + days.to_u64() + 6) / 7).to_f32()
+}
+
+/// Moves what flows by itself on. Answers whether it still does.
+pub fn App.flows(mut s: App, seconds: f32) -> bool {
+    let moving = false
+    if s.rise < 1.0 { s.rise = std.num.min(1.0, s.rise + seconds / 1.8); moving = true }
+    for i in 0..2u64 { if s.fade[i] < 1.0 { s.fade[i] = std.num.min(1.0, s.fade[i] + seconds / 0.18); moving = true } }
+    if s.flow < 1.0 { s.flow = std.num.min(1.0, s.flow + seconds); s.wave += 1; moving = true }
+    if s.away() != s.was_folded {
+        // Turned around halfway, it goes back from where it is.
+        s.slid_from = s.shown_if(s.was_folded)
+        s.was_folded = s.away()
+        s.slide = 0.0
+    }
+    if s.entry < 1.0 && !s.down_low { s.entry = std.num.min(1.0, s.entry + seconds / 0.22); s.rev += 1; moving = true }
+    if s.slide < 1.0 { s.slide = std.num.min(1.0, s.slide + seconds / 0.22); s.rev += 1; moving = true }
+    moving
+}
+
+/// The line under a title.
+priv fn lead_in(k: Kit, text: str, after: f32, mut v: ui.View<Msg>) {
+    v.row("u", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: after } }) { mut v => v.text_box("under", text, .Fill, .Hug, k.faint) }
+}
+
+/// A row of choices with the one in use lifted. Some have a color.
+priv fn choice(mut v: ui.View<Msg>, k: Kit, name: str, at: u64, all: [str], colors: [u32], send: |u64| -> Msg) {
+    let t = k.t
+    // Where there is no room for all of them, the rest go below.
+    let lines: Vec<u64> = [0]
+    let long: f32 = 6.0
+    for i in 0..all.len {
+        let one = 28.0 + 8.6 * k.u * all[i].char_count().to_f32() + (if i < colors.len { 21.0 } else { 0.0 })
+        if long + one > k.room && i > lines[lines.len() - 1] { lines.push(i); long = 6.0 }
+        long += one
+    }
+    if lines.len() > 1 {
+        v.col(name, ui.Box { w: .Hug, style: k.pick }) { mut v =>
+            for n in 0..lines.len() {
+                let to = if n + 1 < lines.len() { lines[n + 1] } else { all.len }
+                v.row_at("line", n, ui.Box { w: .Hug }) { mut v => picks(mut v, k, at, all, colors, lines[n], to, send) }
+            }
+        }
+        return
+    }
+    v.row(name, ui.Box { w: .Hug, style: k.pick }) { mut v => picks(mut v, k, at, all, colors, 0, all.len, send) }
+}
+
+priv fn picks(mut v: ui.View<Msg>, k: Kit, at: u64, all: [str], colors: [u32], from: u64, to: u64, send: |u64| -> Msg) {
+    let t = k.t
+    {
+        for i in from..to {
+            let on = i == at
+            v.row_at("p", i, ui.Box { w: .Hug, h: .Fixed(22.5 * k.u + 6.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(14.0, 0.0), style: v.style(if on { ui.Style { bg: some(t.lift), radius: 7.0 } } else { ui.Style { hover_bg: .Some(ui.Color.clear()), radius: 7.0 } }) }) { mut v =>
+                v.on_click(send(i))
+                if i < colors.len { v.rect("c", ui.Box { w: .Fixed(13.0), h: .Fixed(13.0), style: v.style(ui.Style { bg: some(colors[i]), radius: 6.5 }) }) }
+                v.text("l", all[i], v.style(ui.Style { font: set_in(15.0 * k.u, BODY, 0.0), color: some(if on { t.ink } else { t.soft }), hover_color: some(t.ink), inherit_hover: true }))
+            }
+        }
+    }
+}
+
+/// A box to write something short in.
+priv fn blank(s: App, k: Kit, empty: bool) -> ui.Style {
+    ui.Style { bg: some(k.t.dim), border: .Some(ui.Color.clear()), radius: 8.0, pad: ui.Insets.xy(12.0, 0.0), color: some(if empty { k.t.faint } else { k.t.ink }), caret_ink: s.caret_ink(k.t.ink), font: set_in(15.0 * s.unit, BODY, 0.0) }
+}
+
+/// Folders, each a card of its own.
+priv fn folders(s: App, k: Kit, all: Vec<str>, inner: f32, mut v: ui.View<Msg>) {
+    if all.len() == 0 { return }
+    let u = k.u
+    let t = k.t
+    let (n, wide) = columns(inner, 180.0 * u, 8.0)
+    let i: u64 = 0
+    v.col("cards", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 24.0 } }) { mut v =>
+        while i < all.len() {
+            v.row_at("r", i, ui.Box { gap: 8.0 }) { mut v =>
+                for _ in 0..n {
+                    if i >= all.len() { break }
+                    let f = all[i].clone()
+                    let over = s.carry is .Some(c) && c.into is .Some(x) && x == f
+                    v.row(f, ui.Box { w: .Fixed(wide), h: .Fixed(24.75 * u + 26.0 * u), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: some(if over { mix(t.dim, t.page, 0.28) } else { t.dim }), hover_bg: some(t.lift), radius: 12.0 }) }) { mut v =>
+                        v.on_click(.Go(.Folder(f.clone())))
+                        v.on_drag { e => drags(e, .Folder(f.clone()), .None) }
+                        v.text("i", FOLDER, v.style(ui.Style { font: set_in(19.8 * u, MARKS, 0.0), color: some(t.lit) }))
+                        v.text_box("l", leaf(f), .Fill, .Hug, k.bright)
+                    }
+                    v.on_input_masked(ui.InputMask.of(.Down)) { move e => pressed(e, .Folder(f.clone())) }
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+/// How tall a row of cards is: as tall as the tallest of them.
+priv fn App.card_h(s: App, i: u64, n: u64) -> f32 {
+    let u = s.unit
+    let most: u64 = 0
+    for j in i..std.num.min(i + n, s.cards.len()) { if s.cards[j].lines > most { most = s.cards[j].lines } }
+    std.num.max(92.0 * u, 36.0 * u + 24.3 * u + 20.25 * u + (if most > 0 { 6.0 * u + 22.5 * u * most.to_f32() } else { 0.0 }))
+}
+
+/// Notes, people and tags, each with how it starts, where it is and when it changed. Only the ones in sight are made.
+priv fn notecards(s: App, k: Kit, inner: f32, mut v: ui.View<Msg>) {
+    let u = k.u
+    let t = k.t
+    let gap = 12.0 * u
+    let (n, wide) = columns(inner, 270.0 * u, gap)
+    let total: f32 = 0.0
+    let r: u64 = 0
+    while r < s.cards.len() { total += s.card_h(r, n) + gap; r += n }
+    let top = s.rolls[PAGE].at - s.page_y[PAGE] - 300.0
+    let end = top + s.rolls[PAGE].high + 600.0
+    let card = v.style(ui.Style { bg: some(mix(t.back, t.dim, 0.75)), hover_bg: some(t.lift), radius: 14.0, pad: ui.Insets.xy(18.0 * u, 15.0 * u) })
+    let start = v.style(ui.Style { font: set_in(15.0 * u, BODY, 22.5 * u), color: some(t.soft) })
+    let foot = v.style(ui.Style { font: set_in(13.5 * u, BODY, 20.25 * u), color: some(t.faint) })
+    v.col("page", ui.Box { h: .Fixed(total) }) { mut v =>
+        let y: f32 = 0.0
+        let i: u64 = 0
+        let first = true
+        while i < s.cards.len() {
+            let h = s.card_h(i, n)
+            if y + h < top { y += h + gap; i += n; continue }
+            if y > end { return }
+            if first { v.spacer("above", .Fill, .Fixed(y)); first = false }
+            y += h + gap
+            v.row_at("r", i, ui.Box { h: .Fixed(h + gap), gap }) { mut v =>
+                for j in i..std.num.min(i + n, s.cards.len()) {
+                    let c = s.cards[j]
+                    v.col_at("c", j, ui.Box { w: .Fixed(wide), h: .Fixed(h), gap: 6.0 * u, style: card }) { mut v =>
+                        v.on_click(.Go(.Note(c.title.clone())))
+                        v.on_drag { e => drags(e, .Note(c.title.clone()), .None) }
+                        v.text_box("t", c.title, .Fill, .Fixed(24.3 * u), v.style(ui.Style { font: set_in(18.0 * u, HEAD, 24.3 * u), color: some(color_of(t, c.title)) }))
+                        if c.start.len() > 0 { v.text_box("s", c.start, .Fill, .Fixed(22.5 * u * c.lines.to_f32()), start) }
+                        v.space()
+                        v.text_box("f", c.foot, .Fill, .Fixed(20.25 * u), foot)
+                    }
+                    v.on_input_masked(ui.InputMask.of(.Down)) { move e => pressed(e, .Note(c.title.clone())) }
+                }
+            }
+            i += n
+        }
+    }
+}
+
+fn found(s: App, k: Kit, inner: f32, mut v: ui.View<Msg>) {
+    headline(s, k, if s.total == 0 { "Nothing found" } else if s.total == 1 { "1 match" } else { "${s.total} matches" }, k.t.ink, s.room_w(), mut v)
+    lead_in(k, if s.found.len() < s.total { "Showing the first ${s.found.len()}. Add a word to narrow it down." } else { "" }, 24.0 * k.u, mut v)
+    hits(s, k, "f", s.found, 60, mut v)
+    let _ = inner
+}
+
+fn folder(s: App, k: Kit, path: str, inner: f32, mut v: ui.View<Msg>) {
+    let u = k.u
+    let inside = s.vault.folders_in(path)
+    let count = s.cards.len()
+    v.col("top", ui.Box {}) { mut v =>
+        way_up(s, k, parent(path), mut v)
+        if s.naming { namebox(s, k.t, s.title_size(s.room_w()), k.t.ink, mut v) } else {
+            v.row("title", ui.Box {}) { mut v => v.on_click(.Naming); headline(s, k, leaf(path), k.t.ink, s.room_w(), mut v) }
+        }
+        lead_in(k, "$count ${if count == 1 { "note" } else { "notes" }}${if inside.len() == 0 { "" } else if inside.len() == 1 { ", 1 folder" } else { ", ${inside.len()} folders" }}", 24.0 * u, mut v)
+    }
+    v.row("do", ui.Box { gap: 12.0, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 20.0 } }) { mut v =>
+        let high = 36.5 * u
+        v.button_box("new", "New note here", .Hug, .Fixed(high), k.act, .NewNote(path.clone()))
+        v.button_box("dir", "New folder", .Hug, .Fixed(high), k.quiet, .Do(.NewFolder(path.clone())))
+        if count + inside.len() == 0 { v.button_box("gone", "Delete folder", .Hug, .Fixed(high), k.quiet, .Do(.Delete(.Folder(path.clone())))) }
+    }
+    folders(s, k, inside, inner, mut v)
+    notecards(s, k, inner, mut v)
+}
+
+priv fn filter(s: App, k: Kit, mut v: ui.View<Msg>) {
+    let field = v.style(blank(s, k, s.filter.value.len() == 0))
+    v.text_field("filter", "Filter by name or folder", s.filter, ui.FieldSpec { h: .Fixed(36.5 * k.u), style: field }) { move c => .Filter(move c) }
+}
+
+priv fn kinds(s: App, k: Kit, mut v: ui.View<Msg>) { choice(mut v, k, "kinds", s.kind, ["All", "Notes", "People", "Tags", "Days"], [], { i => Msg.Kind(i) }) }
+
+priv fn order(s: App, k: Kit, mut v: ui.View<Msg>) { if s.kind != 4 { choice(mut v, k, "order", s.order, ["Newest", "A to Z", "Most linked"], [], { i => Msg.Order(i) }) } }
+
+fn browse(s: App, k: Kit, inner: f32, mut v: ui.View<Msg>) {
+    let u = k.u
+    let want = s.filter.value.trim()
+    headline(s, k, "All notes", k.t.ink, s.room_w(), mut v)
+    lead_in(k, if s.total == 0 && want.len() == 0 { "Nothing here yet. Make a note, or link things with [[Page]], @person or #tag as you write." } else if s.total == 0 { "Nothing matches. To look inside your notes, use Search in the sidebar." } else if s.kind != 4 && s.total > 300 { "${s.total} in all, showing the first 300" } else { "${s.total} in all" }, 24.0 * u, mut v)
+    v.col("bar", ui.Box { gap: 12.0, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 20.0 } }) { mut v =>
+        if inner > 806.0 * u { v.row("one", ui.Box { gap: 12.0, align: .Center }) { mut v => kinds(s, k, mut v); order(s, k, mut v); filter(s, k, mut v) } } else {
+            if inner > 610.0 * u { v.row("one", ui.Box { gap: 12.0 }) { mut v => kinds(s, k, mut v); order(s, k, mut v) } } else { kinds(s, k, mut v); order(s, k, mut v) }
+            filter(s, k, mut v)
+        }
+    }
+    if s.kind == 4 { hits(s, k, "d", s.days, 400, mut v); return }
+    if s.kind < 2 && want.len() == 0 { folders(s, k, s.vault.folders_in(""), inner, mut v) }
+    notecards(s, k, inner, mut v)
+}
+
+/// The start of a part of Settings or another page.
+priv fn part(s: App, k: Kit, name: str, text: str, mut v: ui.View<Msg>) { under_head(s, k.t, name, text, mut v) }
+
+priv fn named(u: f32, own: Theme, face: u8) -> ui.Style { ui.Style { font: set_in(21.0 * u, face, 31.5 * u), color: some(own.ink) } }
+
+priv fn dab(mut v: ui.View<Msg>, n: u64, c: u32) { v.rect("c$n", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: v.style(ui.Style { bg: some(c), radius: 10.0 }) }) }
+
+fn settings(s: App, k: Kit, inner: f32, mut v: ui.View<Msg>) {
+    let u = k.u
+    let t = k.t
+    v.row("head", ui.Box { gap: 12.0, justify: .SpaceBetween }) { mut v =>
+        headline(s, k, "Settings", t.ink, s.room_w(), mut v)
+        let small = v.style(ui.Style { font: centered(15.0 * u, HEAD, 0.0), text_trim: .Cap, color: some(t.lit), hover_color: some(t.lit), bg: some(t.dim), hover_bg: some(t.lift), radius: 8.0, pad: ui.Insets.xy(15.0, 0.0) })
+        v.col("coffee", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, top: 3.0 * u, bottom: 0.0 } }) { mut v => v.button_box("buy", "Buy me a coffee", .Hug, .Fixed(35.0 * u), small, .Coffee) }
+    }
+    part(s, k, "h-colors", "Colors", mut v)
+    let (n, wide) = columns(inner, 250.0 * u, 10.0)
+    v.col("themes", ui.Box { gap: 10.0 }) { mut v =>
+        let i: u64 = 0
+        while i < THEMES.len {
+            v.row_at("r", i, ui.Box { gap: 10.0 }) { mut v =>
+                for _ in 0..n {
+                    if i >= THEMES.len { break }
+                    let it = THEMES[i].clone()
+                    let own = s.look.dressed(it)
+                    let on = it == s.look.theme
+                    v.stack_ix(i, ui.Box { w: .Fixed(wide), h: .Fill, style: v.style(ui.Style { bg: some(own.back), radius: 10.0, border: some(if on { t.lit } else { own.back }), hover_border: some(if on { t.lit } else { t.faint }), border_w: if on { 2.0 } else { 1.0 } }) }) { mut v =>
+                        v.on_click(.Theme(it.clone()))
+                        v.col("in", ui.Box { pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
+                            v.text("l", it, v.style(named(u, own, if it == "Blood Tide" && s.sampled { SAMPLES + 9 } else { HEAD })))
+                            v.text("a", THEME_NOTES[i], v.style(ui.Style { font: set_in(15.0 * u, BODY, 22.5 * u), color: some(own.soft) }))
+                            v.row("dabs", ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, right: 0.0, top: 10.0, bottom: 0.0 } }) { mut v =>
+                                if it == "Midnight" { let j: u64 = 0; for (_, c) in accents(it) { dab(mut v, j, c); j += 1 } } else {
+                                    dab(mut v, 0, own.page); dab(mut v, 1, own.tag); dab(mut v, 2, own.lit); dab(mut v, 3, own.person)
+                                }
+                            }
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+    if s.look.theme == "Blood Tide" { lead_in(k, "Titles are set in Grenze with these colors. Everything else keeps the font you pick below.", 0.0, mut v) }
+    let trims = accents(s.look.theme)
+    if trims.len() > 0 {
+        let names: Vec<str> = []
+        let colors: Vec<u32> = []
+        let at: u64 = 0
+        for (x, c) in trims { if s.look.accent == x { at = names.len() }; names.push(x.clone()); colors.push(c) }
+        v.row("accents", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 12.0, bottom: 0.0 } }) { mut v => choice(mut v, k, "pick", at, names.view_of(), colors.view_of(), { i => Msg.Accent(names[i].clone()) }) }
+    }
+    part(s, k, "h-face", "Font", mut v)
+    let (m, each) = columns(inner, 230.0 * u, 10.0)
+    v.col("faces", ui.Box { gap: 10.0 }) { mut v =>
+        let i: u64 = 0
+        while i < FACES.len {
+            v.row_at("r", i, ui.Box { gap: 10.0 }) { mut v =>
+                for _ in 0..m {
+                    if i >= FACES.len { break }
+                    let it = FACES[i].clone()
+                    let on = it == s.look.face
+                    v.stack_ix(i, ui.Box { w: .Fixed(each), h: .Fill, style: v.style(ui.Style { bg: some(t.lift), radius: 10.0, border: some(if on { t.lit } else { t.lift }), hover_border: some(if on { t.lit } else { t.faint }), border_w: if on { 2.0 } else { 1.0 } }) }) { mut v =>
+                        v.on_click(.Face(it.clone()))
+                        let (plain, bold) = if s.sampled { (SAMPLES + (i * 2).to_u8(), SAMPLES + (i * 2 + 1).to_u8()) } else { (BODY, HEAD) }
+                        v.col("in", ui.Box { pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
+                            v.text("l", FACE_NAMES[i], v.style(named(u, t, bold)))
+                            v.text("a", FACE_NOTES[i], v.style(ui.Style { font: set_in(15.0 * u, plain, 22.5 * u), color: some(t.soft) }))
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+    part(s, k, "h-size", "Text size", mut v)
+    let sizes: [u64; 4] = [92, 100, 112, 125]
+    let at: u64 = 1
+    for i in 0..4u64 { if sizes[i] == s.look.size { at = i } }
+    choice(mut v, k, "sizes", at, ["Small", "Normal", "Large", "Larger"], [], { i => Msg.Size(sizes[i]) })
+    part(s, k, "h-cloud", "Cloud sync", mut v)
+    v.text_box("cloud", "Back up your notes or share them between computers, with Google Drive or another cloud drive.", .Fill, .Hug, k.faint)
+    v.spacer("c1", .Fill, .Fixed(10.0))
+    v.button_box("how", "Show me how", .Hug, .Fixed(36.5 * u), k.quiet, .Go(.Cloud))
+    part(s, k, "h-open", "Open in Tide", mut v)
+    v.text_box("open", "Open Markdown and text files from anywhere on your computer. They stay where they are and save in place. In Explorer, right-click a file and look under Open with.", .Fill, .Hug, k.faint)
+    v.spacer("o1", .Fill, .Fixed(10.0))
+    choice(mut v, k, "opens", if s.offered { 0 } else { 1 }, ["On", "Off"], [], { i => Msg.Do(.Offer(i == 0)) })
+    if s.offered {
+        v.spacer("o2", .Fill, .Fixed(14.0))
+        v.text_box("open2", "To open them with a double-click too, make Tide the default app. Windows only lets you choose that yourself.", .Fill, .Hug, k.faint)
+        v.spacer("o3", .Fill, .Fixed(10.0))
+        v.button_box("choose", "Choose in Windows", .Hug, .Fixed(36.5 * u), k.quiet, .Do(.Choose))
+    }
+    part(s, k, "h-ask", "Daily question", mut v)
+    v.text_box("ask", "A small question under an empty page, for days when nothing comes. Ignore it and it goes away as you type.", .Fill, .Hug, k.faint)
+    v.spacer("a1", .Fill, .Fixed(10.0))
+    choice(mut v, k, "asks", if s.look.asks { 0 } else { 1 }, ["Show", "Hide"], [], { i => Msg.Asks(i == 0) })
+    part(s, k, "h-keys", "Hotkeys", mut v)
+    let (c, col) = columns(inner, 250.0 * u, 32.0)
+    let i: u64 = 0
+    while i < KEYS.len {
+        v.row_at("keys", i, ui.Box { gap: 32.0 }) { mut v =>
+            for _ in 0..c {
+                if i >= KEYS.len { break }
+                v.col_at("k", i, ui.Box { w: .Fixed(col) }) { mut v =>
+                    v.row("in", ui.Box { h: .Fixed(34.5 * u), align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                        v.text("a", KEYS[i].0, v.style(ui.Style { font: set_in(15.0 * u, BODY, 0.0), color: some(t.ink) }))
+                        v.row("b", ui.Box { w: .Hug, h: .Fixed(19.8 * u + 2.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: some(t.dim), border: some(t.line), border_w: 1.0, radius: 6.0 }) }) { mut v => v.text("l", KEYS[i].1, v.style(ui.Style { font: set_in(13.2 * u, BODY, 0.0), color: some(t.soft) })) }
+                    }
+                    v.rect("line", ui.Box { h: .Fixed(1.0), style: k.line })
+                }
+                i += 1
+            }
+        }
+    }
+    part(s, k, "h-how", "How writing works", mut v)
+    v.text_box("how1", "Just write. When you want more, type what's on the left and it turns into what's on the right. This is called Markdown, and lots of other apps read it too. The symbols hide when you move away and come back when you return to change them.", .Fill, .Hug, k.faint)
+    v.spacer("h1", .Fill, .Fixed(10.0))
+    for i in 0..GUIDE.len {
+        let (typed, looks, shown) = GUIDE[i]
+        v.row_at("how", i, ui.Box { h: .Fixed(37.0 * u), align: .Center }) { mut v =>
+            v.text_box("a", typed, .Fixed(168.0 * u), .Hug, v.style(ui.Style { font: set_in(14.0 * u, ui.FACE_MONO, 0.0), color: some(t.soft) }))
+            let size: f32 = match looks { 1 => 21.0, 2 => 18.0, _ => 16.0 }
+            let face = match looks { 1 | 2 => HEAD, 3 => BOLD, 4 | 6 => SLANT, 10 => ui.FACE_MONO, _ => BODY }
+            let color = match looks { 1 | 2 => t.lit, 5 => t.faint, 6 => t.soft, 7 => t.page, 8 => t.person, 9 => t.tag, _ => t.ink }
+            v.stack("b", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                v.row("w", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v => v.text("l", shown, v.style(ui.Style { font: set_in(size * u, face, 0.0), color: some(color) })) }
+                if looks == 5 { v.row("s", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 2.0, bottom: 0.0 } }) { mut v => v.rect("r", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: some(color) }) }) } }
+            }
+        }
+        v.rect("how line$i", ui.Box { h: .Fixed(1.0), style: k.line })
+    }
+    v.spacer("h2", .Fill, .Fixed(16.0))
+    v.text_box("how2", "Don't want to remember any of it? Type / for a menu, or select some words and a small bar appears.", .Fill, .Hug, k.faint)
+}
+
+/// `2026-12-29 141502` as a person would say it.
+priv fn moment(s: App, when: str) -> str {
+    if when.len() < 15 { return when.clone() }
+    let hour = std.num.parse_u64(when[11..13]) catch { _ => 0 }
+    let half = if hour % 12 == 0 { 12 } else { hour % 12 }
+    "${if when[0..10] == s.today { "Today" } else { short(when[0..10].clone()) }}, $half:${when[13..15]} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+fn past(s: App, k: Kit, name: str, inner: f32, mut v: ui.View<Msg>) {
+    let u = k.u
+    let t = k.t
+    headline(s, k, "Earlier versions", t.ink, s.room_w(), mut v)
+    v.row("of", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 24.0 * u } }) { mut v =>
+        v.text("a", if s.versions.len() == 0 { "Nothing here yet. Tide keeps a version now and then as you change " } else { "Of " }, k.faint)
+        v.button_box("b", heading(name), .Hug, .Hug, v.style(ui.Style { font: set_in(15.0 * u, BODY, 22.5 * u), color: some(color_of(t, name)), hover_color: some(t.ink), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 0.0) }), .Go(.Note(name.clone())))
+        v.text("c", ".", k.faint)
+    }
+    for i in 0..s.versions.len() {
+        let when = s.versions[i].clone()
+        let open = when == s.past_when
+        let n = words(s.past)
+        way(mut v, k, "v$i", moment(s, when), if open { if n == 1 { "1 word" } else { "$n words" } } else { "" }, .See(when.clone()))
+        if open {
+            note(mut v, k, "old", s.past)
+            v.button_box("back", "Bring this back", .Hug, .Fixed(36.5 * u), k.act, .Do(.Restore { title: name.clone(), when: when.clone() }))
+            v.spacer("air", .Fill, .Fixed(18.0))
+        }
+    }
+    let _ = inner
+}
+
+/// A row that does something, with what that is below its name.
+priv fn way(mut v: ui.View<Msg>, k: Kit, name: str, label: str, about: str, move msg: Msg) {
+    let u = k.u
+    v.rect("$name line", ui.Box { h: .Fixed(1.0), style: k.line })
+    v.col(name, ui.Box { pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+        v.on_click(msg.clone())
+        v.text("l", label, v.style(ui.Style { font: set_in(15.0 * u, HEAD, 22.5 * u), color: some(k.t.page) }))
+        if about.len() > 0 { v.spacer("g", .Fill, .Fixed(2.0)); v.text_box("a", about, .Fill, .Hug, v.style(ui.Style { font: set_in(15.0 * u, BODY, 22.5 * u), color: some(k.t.soft) })) }
+    }
+}
+
+priv fn note(mut v: ui.View<Msg>, k: Kit, name: str, text: str) {
+    v.col(name, ui.Box { pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
+        v.col("in", ui.Box { style: v.style(ui.Style { bg: some(k.t.lift), radius: 8.0, pad: ui.Insets.xy(14.0, 12.0) }) }) { mut v => v.text_box("l", text, .Fill, .Hug, v.style(ui.Style { font: set_in(15.0 * k.u, BODY, 24.0 * k.u), color: some(k.t.ink) })) }
+    }
+}
+
+fn exports(s: App, k: Kit, mut v: ui.View<Msg>) {
+    headline(s, k, "Export", k.t.ink, s.room_w(), mut v)
+    lead_in(k, "Copies go to ${s.vault.dir}/exports. Your notes themselves stay as they are.", 24.0 * k.u, mut v)
+    for i in 0..FORMATS.len { way(mut v, k, "f$i", FORMATS[i].0, FORMATS[i].1, .Do(.Export(i))) }
+    if s.exported.len() > 0 { note(mut v, k, "done", s.exported) }
+}
+
+/// 1 is the head of a part, 2 a step of a list, 0 plain words.
+const CLOUD: [(str, u8); 14] = [
+    ("Back up this computer with Google Drive", 1),
+    ("Install Google Drive for desktop from google.com/drive/download and sign in.", 2),
+    ("Click its icon near the clock, then the gear, then Preferences.", 2),
+    ("Choose My Computer, then Add folder, and pick the folder above.", 2),
+    ("If it asks, choose to sync with Google Drive, not Google Photos.", 2),
+    ("Your notes stay where they are and a copy is kept online.", 0),
+    ("Use the same notes on two computers", 1),
+    ("Set Google Drive to mirror files, in its Preferences, so your notes are there offline too. Do this on both computers.", 2),
+    ("Close Tide (Blood). Copy your notes folder into My Drive, and wait for it to finish syncing.", 2),
+    ("Tell Tide (Blood) where it is, on both computers: right-click its shortcut, choose Properties, and in Target put the folder's new place in quotes after Tide (Blood).exe, instead of any folder already there.", 2),
+    ("Open it and check that everything is there before you delete the old folder.", 2),
+    ("OneDrive, Dropbox and iCloud Drive work the same way: use their folder instead of My Drive.", 0),
+    ("Good to know", 1),
+    ("Changes from another computer show up by themselves a moment after they sync. If the same note was changed in two places at once, both are kept and you are told.", 0),
+]
+
+fn cloud(s: App, k: Kit, mut v: ui.View<Msg>) {
+    let u = k.u
+    headline(s, k, "Cloud sync", k.t.ink, s.room_w(), mut v)
+    lead_in(k, "Your notes are plain files in one folder, so any cloud drive can look after them. Your password is never needed here.", 24.0 * u - 16.0, mut v)
+    note(mut v, k, "place", s.root)
+    v.button_box("show", "Show my notes folder", .Hug, .Fixed(36.5 * u), k.act, .Do(.ShowFolder))
+    let line = v.style(ui.Style { font: set_in(15.0 * u, BODY, 24.0 * u), color: some(k.t.ink) })
+    let step: u64 = 0
+    for i in 0..CLOUD.len {
+        if CLOUD[i].1 == 1 { part(s, k, "h$i", CLOUD[i].0, mut v); step = 0; continue }
+        if CLOUD[i].1 == 0 { v.spacer("s$i", .Fill, .Fixed(12.0)); v.text_box("c$i", CLOUD[i].0, .Fill, .Hug, line); continue }
+        step += 1
+        v.row_at("step", i, ui.Box { pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            v.text_box("n", "$step.", .Fixed(22.5 * u), .Hug, v.style(ui.Style { font: set_in(15.0 * u, BODY, 24.0 * u), color: some(k.t.lit) }))
+            v.text_box("l", CLOUD[i].0, .Fill, .Hug, line)
+        }
+    }
+}
+
+priv fn form(s: App, k: Kit, mut v: ui.View<Msg>, hint: str, label: str) {
+    let high = 36.5 * k.u
+    let field = v.style(blank(s, k, s.vault_name.value.len() == 0))
+    v.row("vault", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+        v.text_field("name", hint, s.vault_name, ui.FieldSpec { h: .Fixed(high), style: field }) { move c => .VaultName(move c) }
+        v.on_key(.Enter, ui.Mods {}, .MakeVault)
+        v.on_key(.Escape, ui.Mods {}, .VaultNaming(""))
+        v.button_box("do", label, .Hug, .Fixed(high), k.act, .MakeVault)
+        if s.renaming.len() > 0 { v.button_box("no", "Cancel", .Hug, .Fixed(high), k.quiet, .VaultNaming("")) }
+    }
+}
+
+fn vaults(s: App, k: Kit, mut v: ui.View<Msg>) {
+    let u = k.u
+    headline(s, k, "Vaults", k.t.ink, s.room_w(), mut v)
+    lead_in(k, "A vault is a separate set of notes with its own map. One is plenty for most people. Add another to keep things apart, like work and home.", 24.0 * u, mut v)
+    for i in 0..s.vaults.len() {
+        let name = s.vaults[i].clone()
+        if name == s.renaming { v.rect("line$i", ui.Box { h: .Fixed(1.0), style: k.line }); form(s, k, mut v, "New name", "Rename"); continue }
+        let n = if i < s.counts.len() { s.counts[i] } else { 0 }
+        v.rect("line$i", ui.Box { h: .Fixed(1.0), style: k.line })
+        v.row("v $name", ui.Box { align: .Center }) { mut v =>
+            v.col("open", ui.Box { pad: ui.Insets.xy(0.0, 14.0), gap: 2.0 }) { mut v =>
+                v.on_click(.Do(.Enter(name.clone())))
+                v.text("l", name, v.style(ui.Style { font: set_in(15.0 * u, HEAD, 22.5 * u), color: some(k.t.page) }))
+                v.text("n", "$n ${if n == 1 { "note" } else { "notes" }}${if name == leaf(s.vault.dir) { ", open now" } else { "" }}", v.style(ui.Style { font: set_in(15.0 * u, BODY, 22.5 * u), color: some(k.t.soft) }))
+            }
+            v.button_box("name", PEN, .Fixed(32.0), .Fixed(32.0), k.icon, .VaultNaming(name.clone()))
+        }
+    }
+    v.spacer("air", .Fill, .Fixed(6.0))
+    let new = s.vault_name.value.trim()
+    if s.renaming.len() == 0 { form(s, k, mut v, "Name a new vault", if s.vaults.any({ x => key(x) == key(new) }) { "Open vault" } else { "Create vault" }) }
+    v.spacer("air2", .Fill, .Fixed(10.0))
+    v.text_box("w", "Each one is a plain folder in ${s.root}, so you can copy it or back it up like anything else.", .Fill, .Hug, k.faint)
+}
+
+/// The map, with how it is shown and the time it is shown at.
+fn atlas(s: App, t: Theme, k: Kit, mut v: ui.View<Msg>) {
+    let u = k.u
+    v.stack("atlas", ui.Box { h: .Fill }) { mut v =>
+        v.image("glow", ui.Size { w: s.room_w(), h: s.h - TABS }, s.glow)
+        if s.web.dots.len() == 0 {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                let soft = v.style(ui.Style { font: set_in(15.0 * u, BODY, 22.5 * u), color: some(t.soft) })
+                v.text("a", "Your map grows from links.", soft)
+                v.text("b", "Write [[Page]], @person or #tag in any entry.", soft)
+            }
+            return
+        }
+        web(s, t, k, mut v)
+        let ground = v.style(ui.Style { bg: some(mix(t.back, t.dim, 0.82)), radius: 9.0, pad: ui.Insets.xy(3.0, 3.0) })
+        v.row("style", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, right: 16.0, top: 14.0, bottom: 0.0 } }) { mut v =>
+            choice(mut v, Kit { pick: ground, ..k }, "pick", if s.web.flat { 0 } else { 1 }, ["2D", "3D"], [], { i => Msg.Flat(i == 0) })
+        }
+        if s.web.last <= s.web.first { return }
+        v.col("bottom", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 18.0 } }) { mut v =>
+            let wide = std.num.min(600.0, s.room_w() - 32.0)
+            let bar = v.style(ui.Style { bg: some(mix(t.back, t.dim, 0.82)), radius: (22.5 * u + 16.0) / 2.0, pad: ui.Insets.xy(18.0, 8.0) })
+            v.row("time", ui.Box { w: .Fixed(wide), h: .Fixed(22.5 * u + 16.0), gap: 14.0, align: .Center, style: bar }) { mut v =>
+                v.button_box("play", if s.web.playing { "Stop" } else { "Play" }, .Fixed(40.0 * u), .Fixed(22.5 * u), v.style(ui.Style { font: set_in(15.0 * u, HEAD, 0.0), color: some(t.page), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 0.0) }), .Play)
+                let long = wide - 36.0 - 40.0 * u - 93.0 * u - 28.0
+                let at = clamp((if s.web.playing { s.web.play_at } else { (s.web.now - s.web.first).to_f32() }) / (s.web.last - s.web.first).to_f32(), 0.0, 1.0)
+                v.stack("bar", ui.Box { w: .Fixed(long), h: .Fixed(20.0) }) { mut v =>
+                    v.row("line", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                        v.rect("full", ui.Box { w: .Fixed(6.5 + (long - 13.0) * at), h: .Fixed(3.0), style: v.style(ui.Style { bg: some(t.page), radius: 1.5 }) })
+                        v.rect("rest", ui.Box { w: .Fill, h: .Fixed(3.0), style: v.style(ui.Style { bg: some(t.line), radius: 1.5 }) })
+                    }
+                    v.row("k", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                        v.spacer("x", .Fixed(std.num.max(0.0, (long - 13.0) * at - 4.0)), .Fixed(1.0))
+                        v.row("halo", ui.Box { w: .Fixed(21.0), h: .Fixed(21.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(t.page, 0.22)), radius: 10.5 }) }) { mut v => v.rect("knob", ui.Box { w: .Fixed(13.0), h: .Fixed(13.0), style: v.style(ui.Style { bg: some(t.page), radius: 6.5 }) }) }
+                    }
+                }
+                v.on_input { move e => match e.kind {
+                    .Down { button: .Left, .. } => .Send(.Day((e.x - 6.5) / (e.rect.w - 13.0)))
+                    .Move => if s.sliding { .Send(.Day((e.x - 6.5) / (e.rect.w - 13.0))) } else { .Pass }
+                    .Up { .. } => .Send(.DayUp)
+                    .Cancel => .Send(.DayUp)
+                    _ => .Pass
+                } }
+                v.text_box("day", brief(day_name(std.time.civil_from_days(s.web.now))), .Fixed(93.0 * u), .Hug, v.style(ui.Style { font: ui.Font { align: .Right, ..set_in(15.0 * u, BODY, 0.0) }, color: some(t.soft) }))
+            }
+        }
+    }
+}

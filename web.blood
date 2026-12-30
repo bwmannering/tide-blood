@@ -1,0 +1,765 @@
+/// The map of everything linked: how the dots pull and push, how it turns, floats and is thrown,
+/// and from that the strokes and names to draw. The strokes themselves are painted by the graphics card.
+namespace tide
+
+/// How fast rings spread, in points a second, and how long they last.
+const RIPPLE: f32 = 620.0
+const RIPPLE_LIFE: f32 = 1.3
+
+@derive(Copy)
+pub struct P3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+pub struct Dot {
+    title: str
+    /// What the map calls it: its title, or how the note starts if nobody gave it one.
+    name: str
+    /// It has no title of its own, so its name makes way for the others.
+    quiet: bool = false
+    /// Nor any words. Its name is only there when pointed at.
+    blank: bool = false
+    kind: u8
+    at: P3
+    speed: P3 = P3 {}
+    /// The days it was mentioned, oldest first.
+    days: Vec<i64> = []
+    /// How wide its name is at one point of size.
+    wide: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Tie { a: u64, b: u64, weight: f32, first: i64 }
+
+@derive(Copy)
+pub struct Pull { a: u64, b: u64, weight: f32, first: i64 }
+
+@derive(Copy)
+pub struct Hand { i: u64, to: P3 }
+
+/// Where a dot is on the screen.
+@derive(Copy)
+pub struct Spot { x: f32 = 0.0, y: f32 = 0.0, deep: f32 = 0.0, r: f32 = 0.0, glow: f32 = 0.0, clear: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Ring { x: f32, y: f32, age: f32 }
+
+/// One stroke for the graphics card: a bent line, or a disc when both ends are the same.
+@derive(Copy)
+pub struct Ink { x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, wide: f32, color: u32, alpha: f32, ring: bool = false }
+
+@derive(Copy)
+pub struct Name { i: u64, x: f32, y: f32, size: f32, color: u32, alpha: f32 }
+
+pub struct Web {
+    dots: Vec<Dot> = []
+    ties: Vec<Tie> = []
+    first: i64 = 0
+    last: i64 = 0
+    /// The day being shown.
+    now: i64 = 0
+    flat: bool = false
+    /// How much the dots still move.
+    heat: f32 = 0.0
+    held: Option<Hand> = .None
+    /// How springy things are: one while played with, then settling to nothing.
+    bounce: f32 = 0.0
+
+    yaw: f32 = 0.6
+    pitch: f32 = 0.35
+    zoom: f32 = 1.0
+    zoom_to: f32 = 1.0
+    /// One in 3D, zero when flat, and between while it folds.
+    depth: f32 = -1.0
+    pan_x: f32 = 0.0
+    pan_y: f32 = 0.0
+    reach: f32 = 0.0
+    pointer: Option<(f32, f32)> = .None
+    aim_x: f32 = 0.0
+    aim_y: f32 = 0.0
+    dragging: bool = false
+    drag_x: f32 = 0.0
+    drag_y: f32 = 0.0
+    moved: f32 = 0.0
+    grab: Option<u64> = .None
+    pull_x: f32 = 0.0
+    pull_y: f32 = 0.0
+    spin_x: f32 = 0.0
+    spin_y: f32 = 0.0
+    idle: f32 = 0.0
+    way: f32 = 1.0
+    rings: Vec<Ring> = []
+    clock: f32 = 0.0
+    float: f32 = 0.0
+    rest: f32 = 0.0
+    quiet: f32 = 0.0
+    over: Option<u64> = .None
+    lead: Option<u64> = .None
+    focus: f32 = 0.0
+    lens: f32 = 1.0
+    w: f32 = 1.0
+    h: f32 = 1.0
+    spots: Vec<Spot> = []
+    shown: Vec<f32> = []
+    inks: Vec<Ink> = []
+    names: Vec<Name> = []
+    playing: bool = false
+    play_at: f32 = 0.0
+}
+
+fn hypot(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+fn clamp(v: f32, lo: f32, hi: f32) -> f32 { if v < lo { lo } else if v > hi { hi } else { v } }
+
+fn flip(x: f32) -> f32 { let y = x - std.f32.floor(x); y }
+
+/// One color on the way to another.
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let out: u32 = 0
+    for k in [16u32, 8u32, 0u32] {
+        let x = ((a >> k) & 255).to_f32()
+        let y = ((b >> k) & 255).to_f32()
+        out = out | (clamp(x + (y - x) * t, 0.0, 255.0).to_u32() << k)
+    }
+    out
+}
+
+/// Things mentioned on the same day pull together. Dots keep their places from the last time.
+pub fn Web.rebuild(mut m: Web, vault: Vault) {
+    let old: Map<str, P3> = Map.new()
+    for d in m.dots { old.insert(key(d.title), d.at) }
+    let index: Map<str, u64> = Map.new()
+    m.dots.clear()
+    let i: u64 = 0
+    for t in vault.topics() {
+        let n = i.to_f32()
+        let spin = n * 2.399963
+        let out = 34.0 * std.f32.cbrt(n + 0.5)
+        let high = flip(n * 0.618034) * 2.0 - 1.0
+        let level = std.f32.sqrt(1.0 - high * high) * out
+        let at = if old.lookup(key(t.title)) is .Some(p) { p } else { P3 { x: level * std.f32.cos(spin), y: high * out, z: level * std.f32.sin(spin) } }
+        index.insert(key(t.title), i)
+        let quiet = nameless(t.title) || timed(t.title)
+        let words = if !quiet { t.title.clone() } else if vault.find(t.title) is .Some(at) { opening_words(vault.notes[at].text) } else { "" }
+        let blank = words.len() == 0
+        m.dots.push(Dot { title: t.title.clone(), name: if blank { t.title.clone() } else { words }, quiet, blank, kind: match kind_of(t.title) { .Person => 1, .Tag => 2, _ => 0 }, at })
+        i += 1
+    }
+    let pairs: Map<u64, Pull> = Map.new()
+    let n = m.dots.len()
+    let first: i64 = 9000000
+    let last: i64 = -9000000
+    for note in vault.notes {
+        if note.gone { continue }
+        let here: Vec<u64> = []
+        for l in note.links { if index.lookup(key(l)) is .Some(at) { here.push(at) } }
+        if date_of(note.title) is .Some(date) && note.day {
+            let day = std.time.days_from_civil(date)
+            if note.text.trim().len() > 0 { if day < first { first = day }; if day > last { last = day } }
+            for h in here { m.dots[h].days.push(day) }
+            for a in 0..here.len() { for b in a + 1..here.len() { tie(mut pairs, here[a], here[b], n, 1.0, day) } }
+        } else if index.lookup(key(note.title)) is .Some(me) {
+            for h in here { if h != me { tie(mut pairs, h, me, n, 3.0, -9000000) } }
+        }
+    }
+    for i in 0..n { m.dots[i].days.sort() }
+    // Everything meets everything in time, so keep only each dot's strongest ties.
+    let all: Vec<Pull> = []
+    for (_, p) in pairs.entries() {
+        let shared = p.weight / std.f32.sqrt((most1(m.dots[p.a].days.len()) * most1(m.dots[p.b].days.len())).to_f32())
+        all.push(Pull { a: p.a, b: p.b, weight: shared, first: p.first })
+    }
+    all.sort_by({ x, y => if x.weight != y.weight { if x.weight > y.weight { std.Ordering.Less } else { std.Ordering.Greater } } else if x.a != y.a { x.a.cmp(y.a) } else { x.b.cmp(y.b) } })
+    let held: Vec<u64> = []
+    for _ in 0..n { held.push(0) }
+    m.ties.clear()
+    for p in all {
+        if held[p.a] >= 4 && held[p.b] >= 4 { continue }
+        held[p.a] += 1
+        held[p.b] += 1
+        m.ties.push(Tie { a: p.a, b: p.b, weight: if p.weight > 1.0 { 1.0 } else { p.weight }, first: p.first })
+    }
+    if first > last { first = 0; last = 0 } else if first == last {
+        // A single day still gets a line to move along: the week before it.
+        first = last - 6
+    }
+    m.first = first
+    m.last = last
+    m.now = last
+    m.playing = false
+    m.heat = 1.0
+    m.held = .None
+    m.over = .None
+    m.lead = .None
+    m.grab = .None
+    m.dragging = false
+    m.quiet = 0.0
+    m.spots.clear()
+    m.shown.clear()
+}
+
+fn most1(n: u64) -> u64 { if n == 0 { 1 } else { n } }
+
+priv fn tie(mut pairs: Map<u64, Pull>, x: u64, y: u64, n: u64, weight: f32, day: i64) {
+    let a = if x < y { x } else { y }
+    let b = if x < y { y } else { x }
+    if a == b { return }
+    let id = a * n + b
+    let now = if pairs.lookup(id) is .Some(p) { p } else { Pull { a, b, weight: 0.0, first: day } }
+    pairs.insert(id, Pull { a, b, weight: now.weight + weight, first: if day < now.first { day } else { now.first } })
+}
+
+/// Folds it onto a plane or lets it open out again.
+pub fn Web.set_flat(mut m: Web, flat: bool) {
+    if m.flat == flat { return }
+    m.flat = flat
+    m.heat = 1.0
+    m.quiet = 0.0
+    // A nudge off the plane, or nothing would ever push them out of it.
+    if !flat { for i in 0..m.dots.len() { m.dots[i].at.z = (flip(i.to_f32() * 0.618034) - 0.5) * 60.0 } }
+}
+
+/// One step of push and pull. Far crowds are felt as a whole, so it stays quick with thousands.
+/// `time` is in sixtieths of a second, so it looks the same on any screen.
+pub fn Web.step(mut m: Web, time: f32) {
+    let n = m.dots.len()
+    if m.held is .Some(_) { if m.heat < 0.7 { m.heat = 0.7 }; m.bounce = 1.0 }
+    if n == 0 || m.heat <= 0.02 { return }
+    let lo = m.dots[0].at
+    let hi = lo
+    for d in m.dots {
+        lo = P3 { x: std.num.min(lo.x, d.at.x), y: std.num.min(lo.y, d.at.y), z: std.num.min(lo.z, d.at.z) }
+        hi = P3 { x: std.num.max(hi.x, d.at.x), y: std.num.max(hi.y, d.at.y), z: std.num.max(hi.z, d.at.z) }
+    }
+    let side = clamp(std.f32.ceil(std.f32.cbrt(n.to_f32() / 8.0)), 1.0, 14.0).to_u64()
+    let size = std.num.max(1.0, std.num.max(hi.x - lo.x, std.num.max(hi.y - lo.y, hi.z - lo.z))) / side.to_f32() * 1.001
+    // Dots sorted by the cell they are in: `from` says where each cell begins.
+    let count = side * side * side
+    let cell: Vec<u64> = []
+    let from: Vec<u64> = []
+    let sums: Vec<P3> = []
+    for _ in 0..count + 1 { from.push(0) }
+    for _ in 0..count { sums.push(P3 {}) }
+    for d in m.dots {
+        let c = (slot(d.at.z - lo.z, size, side) * side + slot(d.at.y - lo.y, size, side)) * side + slot(d.at.x - lo.x, size, side)
+        cell.push(c)
+        from[c + 1] += 1
+        sums[c] = P3 { x: sums[c].x + d.at.x, y: sums[c].y + d.at.y, z: sums[c].z + d.at.z }
+    }
+    for c in 0..count { from[c + 1] += from[c] }
+    let next = from.clone()
+    let order: Vec<P3> = []
+    let who: Vec<u64> = []
+    for _ in 0..n { order.push(P3 {}); who.push(0) }
+    for i in 0..n { let c = cell[i]; order[next[c]] = m.dots[i].at; who[next[c]] = i; next[c] += 1 }
+    let full: Vec<u64> = []
+    for c in 0..count { if from[c + 1] > from[c] { full.push(c) } }
+
+    let tied: Vec<bool> = []
+    for _ in 0..n { tied.push(false) }
+    for l in m.ties { tied[l.a] = true; tied[l.b] = true }
+    let force: Vec<P3> = []
+    for i in 0..n {
+        let p = m.dots[i].at
+        let c = cell[i]
+        let cx = c % side
+        let cy = c / side % side
+        let cz = c / side / side
+        // A gentle pull home, and a firmer one for dots with nothing else to hold them.
+        let home: f32 = if tied[i] { 0.014 } else { 0.07 }
+        let f = P3 { x: 0.0 - p.x * home, y: 0.0 - p.y * home, z: 0.0 - p.z * home }
+        for o in full {
+            let a = from[o]
+            let b = from[o + 1]
+            if near(o % side, cx) && near(o / side % side, cy) && near(o / side / side, cz) {
+                for j in a..b { if who[j] != i { shove(mut f, p, order[j], 1.0) } }
+            } else {
+                let k = (b - a).to_f32()
+                shove(mut f, p, P3 { x: sums[o].x / k, y: sums[o].y / k, z: sums[o].z / k }, k)
+            }
+        }
+        force.push(f)
+    }
+    for l in m.ties {
+        let p = m.dots[l.a].at
+        let q = m.dots[l.b].at
+        let d = P3 { x: q.x - p.x, y: q.y - p.y, z: q.z - p.z }
+        let far = std.num.max(0.1, std.f32.sqrt(d.x * d.x + d.y * d.y + d.z * d.z))
+        let k = (far - 80.0) / far * (0.02 + 0.09 * l.weight)
+        force[l.a] = P3 { x: force[l.a].x + d.x * k, y: force[l.a].y + d.y * k, z: force[l.a].z + d.z * k }
+        force[l.b] = P3 { x: force[l.b].x - d.x * k, y: force[l.b].y - d.y * k, z: force[l.b].z - d.z * k }
+    }
+    let drag = std.f32.pow(0.82 + 0.12 * m.bounce, time)
+    m.bounce *= std.f32.pow(0.982, time)
+    let sink = std.f32.pow(0.88, time)
+    for i in 0..n {
+        let d = m.dots[i].at
+        let v = m.dots[i].speed
+        if m.held is .Some(h) && h.i == i {
+            // The hand leads and the dot follows closely, keeping its speed for when it is let go.
+            let part = 1.0 - std.f32.pow(0.6, time)
+            let go = P3 { x: (h.to.x - d.x) * part, y: (h.to.y - d.y) * part, z: (h.to.z - d.z) * part }
+            m.dots[i].at = P3 { x: d.x + go.x, y: d.y + go.y, z: d.z + go.z }
+            let t = std.num.max(time, 0.1)
+            m.dots[i].speed = P3 { x: clamp(go.x / t, -14.0, 14.0), y: clamp(go.y / t, -14.0, 14.0), z: clamp(go.z / t, -14.0, 14.0) }
+            continue
+        }
+        let f = force[i]
+        v = P3 { x: clamp((v.x + f.x * time) * drag, -24.0, 24.0), y: clamp((v.y + f.y * time) * drag, -24.0, 24.0), z: clamp((v.z + f.z * time) * drag, -24.0, 24.0) }
+        let k = m.heat * time
+        d = P3 { x: d.x + v.x * k, y: d.y + v.y * k, z: d.z + v.z * k }
+        if m.flat { d.z *= sink; v.z = 0.0 }
+        m.dots[i].at = d
+        m.dots[i].speed = v
+    }
+    m.heat *= std.f32.pow(0.991, time)
+}
+
+fn slot(v: f32, size: f32, side: u64) -> u64 { let c = (std.num.max(v, 0.0) / size).to_u64(); if c >= side { side - 1 } else { c } }
+
+fn near(a: u64, b: u64) -> bool { if a > b { a - b <= 1 } else { b - a <= 1 } }
+
+priv fn shove(mut f: P3, p: P3, from: P3, mass: f32) {
+    let x = p.x - from.x
+    let y = p.y - from.y
+    let z = p.z - from.z
+    let k = 60.0 * mass / (x * x + y * y + z * z + 30.0)
+    f.x += x * k
+    f.y += y * k
+    f.z += z * k
+}
+
+/// How large a dot is on the day shown.
+priv fn Web.weight(m: Web, i: u64) -> f32 {
+    let seen: u64 = 0
+    for d in m.dots[i].days { if d <= m.now { seen += 1 } else { break } }
+    if m.dots[i].days.len() == 0 { return 4.0 }
+    if seen == 0 { return 0.0 }
+    3.0 + std.num.min(13.0, std.f32.sqrt(seen.to_f32()) * 1.2)
+}
+
+/// Things on your mind glow, and old things dim.
+priv fn Web.glow(m: Web, i: u64) -> f32 {
+    let latest: i64 = -9000000
+    for d in m.dots[i].days { if d <= m.now { latest = d } else { break } }
+    if m.dots[i].days.len() == 0 || latest == -9000000 { return 0.25 }
+    std.f32.exp((latest - m.now).to_f32() / 30.0)
+}
+
+pub fn Web.down(mut m: Web, x: f32, y: f32) {
+    m.quiet = 0.0
+    m.dragging = true
+    m.drag_x = x
+    m.drag_y = y
+    m.moved = 0.0
+    m.grab = m.over
+    m.spin_x = 0.0
+    m.spin_y = 0.0
+}
+
+pub fn Web.point(mut m: Web, x: f32, y: f32) {
+    m.quiet = 0.0
+    m.pointer = .Some((x, y))
+    if !m.dragging { return }
+    if m.grab is .None { m.pull_x += x - m.drag_x; m.pull_y += y - m.drag_y }
+    m.moved += std.f32.abs(x - m.drag_x) + std.f32.abs(y - m.drag_y)
+    m.drag_x = x
+    m.drag_y = y
+    m.rest = 4.0
+}
+
+/// Lets go. A press that did not drag answers with the dot under it, and on open water makes a ripple.
+pub fn Web.up(mut m: Web) -> Option<str> {
+    if !m.dragging { return .None }
+    m.dragging = false
+    m.quiet = 0.0
+    m.rest = 4.0
+    m.grab = .None
+    if m.moved >= 5.0 { return .None }
+    if m.over is .Some(i) { return .Some(m.dots[i].title.clone()) }
+    m.rings.push(Ring { x: m.drag_x, y: m.drag_y, age: 0.0 })
+    .None
+}
+
+pub fn Web.wheel(mut m: Web, dy: f32) {
+    m.quiet = 0.0
+    m.zoom_to = clamp(m.zoom_to * std.f32.exp(clamp(dy * 0.24, -200.0, 200.0) * 0.0015), 0.12, 3.0)
+    if m.pointer is .Some((x, y)) { m.aim_x = x; m.aim_y = y }
+    m.rest = 4.0
+}
+
+/// From a way across the screen to a way through the map.
+priv fn Web.back(m: Web, x: f32, y: f32, z: f32) -> P3 {
+    let ys = std.f32.sin(m.yaw * m.depth)
+    let yc = std.f32.cos(m.yaw * m.depth)
+    let ps = std.f32.sin(m.pitch * m.depth)
+    let pc = std.f32.cos(m.pitch * m.depth)
+    let level = z * pc - y * ps
+    P3 { x: x * yc - level * ys, y: y * pc + z * ps, z: x * ys + level * yc }
+}
+
+/// Carrying a dot, and ripples shoving those they pass.
+priv fn Web.play(mut m: Web, seconds: f32) {
+    m.held = .None
+    if m.grab is .Some(i) && m.pointer is .Some((x, y)) && m.moved >= 5.0 && i < m.spots.len() && m.spots[i].deep > 0.0 {
+        let k = m.spots[i].deep / m.lens
+        let d = m.dots[i].at
+        let ys = std.f32.sin(m.yaw * m.depth)
+        let yc = std.f32.cos(m.yaw * m.depth)
+        let deep = d.y * std.f32.sin(m.pitch * m.depth) + (d.z * yc - d.x * ys) * std.f32.cos(m.pitch * m.depth)
+        m.held = .Some(Hand { i, to: m.back((x - m.mid_x()) * k, (y - m.mid_y()) * k, deep) })
+    }
+    for r in 0..m.rings.len() {
+        let was = m.rings[r].age * RIPPLE
+        m.rings[r].age += seconds
+        let now = m.rings[r].age * RIPPLE
+        for i in 0..m.spots.len() {
+            let dx = m.spots[i].x - m.rings[r].x
+            let dy = m.spots[i].y - m.rings[r].y
+            let far = std.num.max(1.0, hypot(dx, dy))
+            if m.spots[i].r > 0.0 && far >= was && far < now {
+                let push = 11.0 * std.num.max(0.0, 1.0 - far / (RIPPLE * RIPPLE_LIFE))
+                let by = m.back(dx / far * push, dy / far * push, push * 0.5)
+                let v = m.dots[i].speed
+                m.dots[i].speed = P3 { x: v.x + by.x, y: v.y + by.y, z: v.z + by.z }
+                if m.heat < 0.6 { m.heat = 0.6 }
+                m.bounce = 1.0
+            }
+        }
+    }
+    m.rings.retain({ r => r.age < RIPPLE_LIFE })
+}
+
+fn Web.mid_x(m: Web) -> f32 { m.w / 2.0 + m.pan_x }
+
+fn Web.mid_y(m: Web) -> f32 { (m.h - 64.0) / 2.0 + m.pan_y }
+
+/// What was thrown keeps going and slows down, as if in water.
+priv fn Web.drift(mut m: Web, seconds: f32) {
+    let bx = m.pull_x * (if m.flat { 1.0 } else { -0.007 })
+    let by = m.pull_y * (if m.flat { 1.0 } else { 0.007 })
+    m.pull_x = 0.0
+    m.pull_y = 0.0
+    if m.dragging && m.grab is .None {
+        if seconds > 0.0 {
+            let top: f32 = if m.flat { 2500.0 } else { 9.0 }
+            m.spin_x = clamp(m.spin_x * 0.6 + bx / seconds * 0.4, 0.0 - top, top)
+            m.spin_y = clamp(m.spin_y * 0.6 + by / seconds * 0.4, 0.0 - top, top)
+        }
+    } else {
+        let slow = std.f32.exp(-1.7 * seconds)
+        m.spin_x *= slow
+        m.spin_y *= slow
+        if hypot(m.spin_x, m.spin_y) < (if m.flat { 4.0 } else { 0.01 }) { m.spin_x = 0.0; m.spin_y = 0.0 }
+        bx += m.spin_x * seconds
+        by += m.spin_y * seconds
+    }
+    if m.flat {
+        m.pan_x += bx
+        m.pan_y += by
+        if !m.dragging {
+            // Thrown out of sight, it glides back until some of it shows.
+            let crowd = m.lens / (3.0 * m.zoom)
+            let k = std.num.min(1.0, seconds * 5.0)
+            m.pan_x += (clamp(m.pan_x, 0.0 - m.w * 0.3 - crowd, m.w * 0.3 + crowd) - m.pan_x) * k
+            m.pan_y += (clamp(m.pan_y, 0.0 - m.h * 0.3 - crowd, m.h * 0.3 + crowd) - m.pan_y) * k
+        }
+    } else {
+        m.pan_x = 0.0
+        m.pan_y = 0.0
+        m.yaw += bx
+        m.pitch += by
+        // Over the top it gives a little and comes back.
+        if std.f32.abs(m.pitch) > 1.4 { m.pitch = clamp(m.pitch, -1.5, 1.5); m.spin_y *= -0.35 }
+        if m.spin_x > 0.3 { m.way = 1.0 }
+        if m.spin_x < -0.3 { m.way = -1.0 }
+    }
+    // Left alone, it turns and floats for a while and then sleeps.
+    let awake = clamp((15.0 - m.quiet) / 4.0, 0.0, 1.0)
+    let turning = !m.flat && m.over is .None && !m.dragging && m.rest <= 0.0
+    let goal: f32 = if turning { 0.055 * m.way * awake } else { 0.0 }
+    m.idle += (goal - m.idle) * std.num.min(1.0, seconds * 2.5)
+    if awake == 0.0 { m.idle = 0.0 }
+    m.yaw += m.idle * seconds
+    m.float = awake
+    m.clock += seconds
+    let old = m.zoom
+    m.zoom += (m.zoom_to - m.zoom) * std.num.min(1.0, seconds * 11.0)
+    if std.f32.abs(m.zoom_to / m.zoom - 1.0) < 0.001 { m.zoom = m.zoom_to }
+    if m.flat && m.zoom != old {
+        // Flat, it grows around the pointer.
+        let k = old / m.zoom
+        let x = m.aim_x - m.w / 2.0
+        let y = m.aim_y - (m.h - 64.0) / 2.0
+        m.pan_x = x - (x - m.pan_x) * k
+        m.pan_y = y - (y - m.pan_y) * k
+    }
+}
+
+/// Whether the next picture would differ from this one.
+pub fn Web.alive(m: Web) -> bool { m.quiet < 15.0 || m.heat > 0.02 || m.playing || m.rings.len() > 0 || m.dragging }
+
+/// Moves everything on by some time and works out what to draw.
+pub fn Web.frame(mut m: Web, seconds: f32, w: f32, h: f32, t: Theme, size: f32) {
+    m.w = w
+    m.h = h
+    m.rest = std.num.max(0.0, m.rest - seconds)
+    m.quiet += seconds
+    let goal: f32 = if m.flat { 0.0 } else { 1.0 }
+    if m.depth < 0.0 || std.f32.abs(m.depth - goal) < 0.002 { m.depth = goal } else { m.depth += (goal - m.depth) * std.num.min(1.0, seconds * 5.0) }
+    if m.playing {
+        // The whole story takes about twelve seconds.
+        // The whole story takes about twelve seconds, or less when it is short.
+        m.play_at += std.num.max((m.last - m.first).to_f32() / 12.0, 3.0) * seconds
+        m.now = m.first + m.play_at.to_i64()
+        if m.now >= m.last { m.now = m.last; m.playing = false }
+        m.quiet = 0.0
+    }
+    m.play(seconds)
+    m.step(std.num.min(3.0, seconds * 60.0))
+    m.drift(seconds)
+    m.place()
+    let on: f32 = if m.over is .Some(_) { 1.0 } else { 0.0 }
+    if m.over is .Some(i) { m.lead = .Some(i) }
+    m.focus += (on - m.focus) * std.num.min(1.0, seconds * 9.0)
+    if std.f32.abs(on - m.focus) < 0.02 { m.focus = on }
+    m.paint(t)
+    m.label(seconds, t, size)
+}
+
+/// Finds where every dot lands on the screen, and which one the pointer is on.
+priv fn Web.place(mut m: Web) {
+    let n = m.dots.len()
+    let total: f32 = 0.0
+    for d in m.dots { total += d.at.x * d.at.x + d.at.y * d.at.y + d.at.z * d.at.z }
+    // Frame the crowd, not the one dot that drifted far away.
+    let far = std.num.max(60.0, std.f32.sqrt(total / most1(n).to_f32()) * 1.35)
+    // Carrying one dot away must not zoom out under the hand.
+    if m.reach == 0.0 { m.reach = far } else if m.grab is .None { m.reach += (far - m.reach) * 0.12 }
+    m.lens = std.num.max(1.0, std.num.min(m.w, m.h - 64.0)) * 1.15
+    let back = m.reach * (3.0 - 0.25 * m.depth) * m.zoom
+    let ys = std.f32.sin(m.yaw * m.depth)
+    let yc = std.f32.cos(m.yaw * m.depth)
+    let ps = std.f32.sin(m.pitch * m.depth)
+    let pc = std.f32.cos(m.pitch * m.depth)
+    m.spots.clear()
+    for i in 0..n {
+        let d = m.dots[i].at
+        let k = i.to_f32()
+        // Each floats a little, in its own time.
+        let dx = d.x + std.f32.sin(m.clock * 0.7 + k * 1.7) * 2.2 * m.float
+        let dy = d.y + std.f32.sin(m.clock * 0.9 + k * 2.4) * 2.2 * m.float
+        let x = dx * yc + d.z * ys
+        let z0 = d.z * yc - dx * ys
+        let y = dy * pc - z0 * ps
+        let z = dy * ps + z0 * pc
+        let deep = back + z
+        let size = m.weight(i)
+        if deep < m.reach * 0.06 || size <= 0.0 { m.spots.push(Spot {}); continue }
+        let g = m.lens / deep
+        let clear = 1.0 - 0.6 * m.depth * clamp((z / m.reach + 1.0) / 2.0, 0.0, 1.0)
+        m.spots.push(Spot { x: m.mid_x() + x * g, y: m.mid_y() + y * g, deep, r: std.num.max(1.0, size * g * 0.85), glow: m.glow(i), clear })
+    }
+    if m.dragging && m.moved >= 5.0 { m.over = m.grab } else {
+        m.over = .None
+        if m.pointer is .Some((x, y)) {
+            let best: f32 = 0.0
+            for i in 0..n {
+                let s = m.spots[i]
+                if s.r > 0.0 && hypot(s.x - x, s.y - y) < s.r + 5.0 && (m.over is .None || s.deep < best) { m.over = .Some(i); best = s.deep }
+            }
+        }
+    }
+    // The one pointed at swells.
+    if m.lead is .Some(i) && i < n { m.spots[i].r *= 1.0 + 0.22 * m.focus }
+}
+
+priv fn tint(t: Theme, kind: u8) -> u32 { match kind { 1 => t.person, 2 => t.tag, _ => t.page } }
+
+priv fn Web.close(m: Web) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for _ in 0..m.dots.len() { out.push(false) }
+    if m.lead is .Some(i) && i < out.len() {
+        out[i] = true
+        for l in m.ties { if l.first <= m.now && (l.a == i || l.b == i) { out[l.a] = true; out[l.b] = true } }
+    }
+    out
+}
+
+priv fn Web.paint(mut m: Web, t: Theme) {
+    m.inks.clear()
+    let close = m.close()
+    for l in m.ties {
+        let a = m.spots[l.a]
+        let b = m.spots[l.b]
+        if l.first > m.now || a.r <= 0.0 || b.r <= 0.0 { continue }
+        let mine = m.lead is .Some(o) && (o == l.a || o == l.b)
+        let calm = (0.2 + 0.42 * std.num.min(a.glow, b.glow)) * (a.clear + b.clear) / 2.0
+        let alpha = if mine { calm + (0.85 - calm) * m.focus } else { calm * (1.0 - 0.7 * m.focus) }
+        let color = mix(t.line, mix(tint(t, m.dots[l.a].kind), tint(t, m.dots[l.b].kind), 0.5), 0.6)
+        // Slightly bent.
+        m.inks.push(Ink { x0: a.x, y0: a.y, cx: (a.x + b.x) / 2.0 - (b.y - a.y) * 0.14, cy: (a.y + b.y) / 2.0 + (b.x - a.x) * 0.14, x1: b.x, y1: b.y, wide: 0.9 + 0.9 * l.weight, color, alpha: alpha * 0.8 })
+    }
+    for r in m.rings {
+        for (late, strong) in [(0.0f32, 0.34f32), (0.16f32, 0.2f32)] {
+            let age = r.age - late
+            if age > 0.0 { m.inks.push(Ink { x0: r.x, y0: r.y, cx: 0.0, cy: 0.0, x1: r.x, y1: r.y, wide: age * RIPPLE, color: t.tag, alpha: strong * std.num.max(0.0, 1.0 - r.age / RIPPLE_LIFE), ring: true }) }
+        }
+    }
+    let order: Vec<(f32, u64)> = []
+    for i in 0..m.spots.len() { if m.spots[i].r > 0.0 { order.push((m.spots[i].deep, i)) } }
+    order.sort_by({ a, b => if a.0 > b.0 { std.Ordering.Less } else if a.0 < b.0 { std.Ordering.Greater } else { a.1.cmp(b.1) } })
+    for (_, i) in order {
+        let s = m.spots[i]
+        let color = tint(t, m.dots[i].kind)
+        let picked: f32 = if m.lead is .Some(o) && o == i { m.focus } else { 0.0 }
+        let life: f32 = if close[i] { 1.0 } else { 1.0 - 0.7 * m.focus }
+        let glow = std.num.max(s.glow, picked)
+        let clear = (s.clear + (1.0 - s.clear) * picked) * life
+        if glow > 0.06 && s.r > 2.5 {
+            // A few discs over each other fade out softly.
+            for k in 1..13u64 {
+                let out = k.to_f32() / 13.0
+                m.disc(s.x, s.y, s.r * (1.0 + 2.1 * out * (0.4 + 0.6 * glow)), color, 0.03 * glow * clear * (1.0 - out) * (1.0 - out))
+            }
+        }
+        let body = (0.64 + 0.36 * glow) * std.f32.pow(clear, 0.8)
+        let base = mix(t.back, color, body)
+        let pale = mix(color, 0xffffff, 0.55)
+        // A soft glass bead: darker at the rim, light gathering toward the top. Flat, it is a plain disc.
+        m.disc(s.x, s.y, s.r, mix(base, t.back, 0.22 * m.depth), 1.0)
+        if m.depth > 0.05 && s.r > 2.0 {
+            for (r, off, light) in [(0.86f32, 0.06f32, 0.0f32), (0.66f32, 0.16f32, 0.09f32), (0.46f32, 0.26f32, 0.16f32), (0.24f32, 0.38f32, 0.3f32)] {
+                m.disc(s.x - s.r * off * 0.5, s.y - s.r * off, s.r * r, mix(base, pale, light * (0.6 + 0.6 * glow) * clear), 0.6 * m.depth)
+            }
+        }
+    }
+}
+
+priv fn Web.disc(mut m: Web, x: f32, y: f32, r: f32, color: u32, alpha: f32) {
+    m.inks.push(Ink { x0: x, y0: y, cx: x, cy: y, x1: x, y1: y, wide: r * 2.0, color, alpha })
+}
+
+/// Names, the most mentioned first, and only where there is room.
+fn Web.label(mut m: Web, seconds: f32, t: Theme, size: f32) {
+    m.names.clear()
+    let close = m.close()
+    let order: Vec<(f32, u64)> = []
+    for i in 0..m.spots.len() {
+        if m.spots[i].r <= 0.0 { continue }
+        let first: f32 = if m.over is .Some(o) { if o == i { 200.0 } else if close[i] { 100.0 } else { 0.0 } } else { 0.0 }
+        // Notes without a title of their own come last.
+        order.push((first + m.weight(i) - (if m.dots[i].quiet { 50.0 } else { 0.0 }), i))
+    }
+    order.sort_by({ a, b => if a.0 > b.0 { std.Ordering.Less } else if a.0 < b.0 { std.Ordering.Greater } else { a.1.cmp(b.1) } })
+    while m.shown.len() < m.spots.len() { m.shown.push(0.0) }
+    let taken: Vec<(f32, f32, f32, f32)> = []
+    let want: Vec<bool> = []
+    for _ in 0..m.spots.len() { want.push(false) }
+    let tried: u64 = 0
+    for (rank, i) in order {
+        tried += 1
+        if tried > 160 { break }
+        let s = m.spots[i]
+        let picked = rank >= 140.0
+        let there = m.shown[i] > 0.3
+        if (m.dots[i].blank || s.r < (if there { 3.1 } else { 3.6 })) && !picked { continue }
+        let tall = size * m.name_size(i)
+        let half = m.dots[i].wide * tall / 2.0
+        let x = s.x
+        let y = s.y + s.r + tall * 0.85
+        // A name that is there may be brushed against, and a new one needs room to spare, or they flicker.
+        let room: f32 = if there { -3.0 } else { 9.0 }
+        let free = true
+        for o in taken { if std.f32.abs(o.0 - x) < o.2 + half + room + 3.0 && std.f32.abs(o.1 - y) < (o.3 + tall) * 0.6 + room * 0.4 { free = false; break } }
+        if free && !picked {
+            for (_, j) in order {
+                let o = m.spots[j]
+                if o.r <= 4.0 { continue }
+                if j != i && (o.deep < s.deep || m.flat) && std.f32.abs(o.x - x) < o.r + half + room && std.f32.abs(o.y - y) < o.r + tall * 0.4 + room * 0.4 { free = false; break }
+            }
+        }
+        if free || picked { taken.push((x, y, half, tall)); want[i] = true }
+    }
+    // Far names stay readable. They wash out sooner on a light page.
+    let floor: f32 = if (t.back >> 16) > 128 { 0.7 } else { 0.62 }
+    for (rank, i) in order {
+        let to: f32 = if want[i] { 1.0 } else { 0.0 }
+        m.shown[i] += (to - m.shown[i]) * std.num.min(1.0, seconds * 7.0)
+        if std.f32.abs(to - m.shown[i]) < 0.02 { m.shown[i] = to }
+        if m.shown[i] < 0.02 { continue }
+        let s = m.spots[i]
+        let tall = size * m.name_size(i)
+        let picked = rank >= 140.0
+        let quiet: f32 = if close[i] { 1.0 } else { 1.0 - 0.75 * m.focus }
+        let shade: f32 = if picked { 1.0 } else { std.num.max(floor, (0.5 + 0.5 * s.glow) * std.num.max(0.3, s.clear)) * quiet * (if m.dots[i].quiet { 0.75 } else { 1.0 }) }
+        m.names.push(Name { i, x: s.x - m.dots[i].wide * tall / 2.0, y: s.y + s.r + tall * 0.1, size: tall, color: if picked { t.lit } else { t.ink }, alpha: shade * m.shown[i] })
+    }
+}
+
+priv fn Web.name_size(m: Web, i: u64) -> f32 {
+    if m.dots[i].quiet { return 0.82 }
+    let weight = m.weight(i)
+    if weight > 11.0 { 1.12 } else if weight > 7.0 { 1.0 } else { 0.9 }
+}
+
+/// The first few words of a note, for where its name says nothing. Empty if there are none.
+fn opening_words(text: str) -> str {
+    for l in text.lines() {
+        let line = plain(l).replace("[[", "").replace("]]", "").replace("`", "").replace("*", "").trim().clone()
+        if words(line) == 0 { continue }
+        if line.char_count() <= 20 { return line }
+        // Where the 21st letter starts.
+        let end: u64 = 0
+        let seen: u64 = 0
+        while end < line.len() { if line.is_char_boundary(end) { if seen == 20 { break }; seen += 1 }; end += 1 }
+        // Whole words, unless the first one is very long.
+        let space = line[0..end].rfind(" ") ?? 0
+        if line.byte(end) != ' ' && space >= 8 { end = space }
+        while end > 0 && line.byte(end - 1) < 128 && !is_letter(line.byte(end - 1)) { end -= 1 }
+        return "${line[0..end]}\u{2026}"
+    }
+    ""
+}
+
+/// The dot's picture and its place in the window.
+pub fn web(s: App, t: Theme, k: Kit, mut v: ui.View<Msg>) {
+    let area = v.style(ui.Style { clip_children: true })
+    let w = s.room_w()
+    let h = s.h - TABS
+    v.stack("map", ui.Box { h: .Fill, style: area }) { mut v =>
+        let n = s.web.inks.len()
+        let c: u64 = 0
+        // One canvas holds 256 strokes.
+        while c * 250 < n {
+            let to = if (c + 1) * 250 < n { (c + 1) * 250 } else { n }
+            v.canvas("c$c", ui.Size { w, h }) { mut ctx, _ =>
+                for j in c * 250..to {
+                    let i = s.web.inks[j]
+                    let color = ui.Color.from_rgb(i.color, i.alpha)
+                    if i.ring { ctx.arc(ui.canvas.Pt.new(i.x0, i.y0), i.wide, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.5, ink: color }) } else if i.x0 == i.x1 && i.y0 == i.y1 {
+                        ctx.line(ui.canvas.Pt.new(i.x0, i.y0), ui.canvas.Pt.new(i.x1 + 0.01, i.y1), ui.canvas.StrokeStyle { width: i.wide, ink: color, caps: ui.CAP_ROUND })
+                    } else { ctx.quad_bezier(ui.canvas.Pt.new(i.x0, i.y0), ui.canvas.Pt.new(i.cx, i.cy), ui.canvas.Pt.new(i.x1, i.y1), ui.canvas.StrokeStyle { width: i.wide, ink: color }) }
+                }
+            }
+            c += 1
+        }
+        for n in s.web.names {
+            // Steps of a sixteenth are too fine to see, and keep the number of styles small.
+            let alpha = std.f32.ceil(n.alpha * 16.0) / 16.0
+            let style = v.style(ui.Style { font: ui.Font.sized(n.size, BODY), color: .Some(ui.Color.from_rgb(n.color, alpha)) })
+            v.col("n${n.i}", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.spacer("y", .Fixed(1.0), .Fixed(std.num.max(0.0, n.y)))
+                v.row("x", ui.Box { w: .Hug }) { mut v => v.spacer("x", .Fixed(std.num.max(0.0, n.x)), .Fixed(1.0)); v.text("t", s.web.dots[n.i].name, style) }
+            }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, .. } => .Send(.MapDown(e.x, e.y))
+        .Down { button: .Right, .. } => if s.web.over is .Some(i) { .Send(.Ask(Menu { what: View.Note(s.web.dots[i].title.clone()), x: e.rect.x + e.x, y: e.rect.y + e.y })) } else { .Pass }
+        .Move => .Send(.MapMove(e.x, e.y))
+        .Up { .. } => .Send(.MapUp(e.mods.cmd))
+        .Cancel => .Send(.MapUp(false))
+        .Leave => .Send(.MapLeave)
+        .Wheel { dy, .. } => .Send(.MapWheel(dy))
+        _ => .Pass
+    } }
+}

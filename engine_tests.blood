@@ -1,0 +1,172 @@
+/// The notes engine, on a disk that is not there. The cases follow the Rust app's tests.
+namespace tide
+
+priv fn ready(files: [(str, str)]) -> Vault needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    for (path, text) in files {
+        std.sys.Fs.make_dir_all(std.path.parent("/v/$path") ?? "/v")?
+        std.sys.write_text("/v/$path", text)?
+    }
+    Vault.load("/v")
+}
+
+test "links, names and plain lines" {
+    assert links_in("saw @mom about [[Candy Shop]] #idea, mail me@home.com ##no") == ["@mom", "Candy Shop", "#idea"]
+    assert links_in("[[ ]] [[a]] [[A]] é@no @zoé.") == ["a", "@zoé"]
+    assert target("[[The: Yard?]]") == "The- Yard-"
+    assert target("Etc...") == "Etc"
+    assert clean("/ School //Bio:logy/ ..x") == "School/Bio-logy/x"
+    assert plain("## A **big** day") == "A big day"
+    assert plain("- [x] call @mom") == "call @mom"
+    assert plain("#idea ![](../photos/a.jpg) ok") == "#idea (photo) ok"
+    assert plain("wow ![ no") == "wow ![ no"
+    for s in ["# Head [[x]] y", "a [[b]][[c]] #d", "é [[é]] @é", "[[", "#"] {
+        let back = ""
+        for p in pieces(s) { back.push(s[p.a..p.b]) }
+        assert back == s
+    }
+}
+
+priv fn moved_well(x: Vault) {
+    assert x.notes[x.find("2026-01-01") ?? 99].text == "[[the yard]] and [[the yard]]s with @sam-jr, not @samuel. é"
+    let y = x.notes[x.find("the yard") ?? 99]
+    assert y.text == "me: [[the yard]] ![](../../../photos/a.png) [x](../other)"
+    assert y.folder == "House/Out side"
+    assert x.folders_in("") == ["House", "Shed"] && x.folders_in("House") == ["House/Out side"]
+    assert x.pins == ["the yard"]
+    assert x.backlinks("the yard").len() == 1
+}
+
+test "renaming and moving keep every word" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.Tasks.Deterministic, std.sys.Clock = std.sys.Clock.Live } {
+        let v = ready([
+            ("days/2026-01-01.md", "[[garden]] and [[Garden]]s with @Sam, not @samuel. é"),
+            ("pages/Garden.md", "me: [[Garden]] ![](../photos/a.png) [x](../other)"),
+            ("pages/Other.md", "nothing"),
+            ("pinned.txt", "Garden\n"),
+        ])?
+        for (from, to) in [("Garden", "other"), ("Garden", " [] "), ("Garden", "2026-01-01"), ("2026-01-01", "x")] {
+            let went = try { let _ = v.rename(from, to)?; true } catch { Trouble { .. } => false }
+            assert !went
+        }
+        assert v.rename("Garden", "The: Yard")? == "The- Yard"
+        assert v.rename("@sam", "sam jr")? == "@sam-jr"
+        v.move_note("The- Yard", "Home/Out side")?
+        assert v.rename_folder("Home", "House")? == "House"
+        assert v.rename("the- yard", "the yard")? == "the yard"
+        v.new_folder("Shed")?
+        assert v.move_folder("House", "Shed")? == "Shed/House"
+        let n = v.notes[v.find("the yard") ?? 99]
+        assert n.text.contains("](../../../../photos/a.png)")
+        let went = try { let _ = v.move_folder("Shed", "Shed/House")?; true } catch { Trouble { .. } => false }
+        assert !went
+        assert v.move_folder("Shed/House", "")? == "House"
+        // The same read back from disk.
+        assert Vault.load("/v").bad.len() == 0
+        moved_well(v)
+        moved_well(Vault.load("/v"))
+        let gone = try { v.remove_folder("House/Out side")?; true } catch { Trouble { .. } => false }
+        assert !gone
+        v.trash("the yard")?
+        v.remove_folder("House/Out side")?
+        assert v.pins.len() == 0 && v.find("the yard") is .None
+        assert std.sys.Fs.list("/v/.trash")?.len() == 1
+    }
+}
+
+test "saving keeps the version from before and another program's words" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.Tasks.Deterministic, std.sys.Clock = std.sys.Clock.Live } {
+        let v = ready([("pages/School/Bio.md", "Cells")])?
+        assert v.notes[0].folder == "School"
+        let _ = v.put(0, "Cells!", 5)
+        assert v.save(0)? is .None
+        assert std.sys.Fs.read_text("/v/pages/School/Bio.md")? == "Cells!"
+        let old = v.versions("Bio")
+        assert old.len() == 1 && v.version("Bio", old[0])? == "Cells"
+        let _ = v.put(0, "Cells!!", 5)
+        assert v.save(0)? is .None
+        // Not one for every letter.
+        assert v.versions("Bio").len() == 1
+        std.sys.write_text("/v/pages/School/Bio.md", "Laptop")?
+        let _ = v.put(0, "Desk", 5)
+        let other = v.save(0)? ?? ""
+        assert std.sys.Fs.read_text("/v/pages/School/$other")? == "Laptop"
+        assert std.sys.Fs.read_text("/v/pages/School/Bio.md")? == "Desk"
+    }
+}
+
+test "search, topics and other years" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.Tasks.Deterministic, std.sys.Clock = std.sys.Clock.Live } {
+        let v = ready([
+            ("days/2024-12-29.md", "Snow and cedar smoke"),
+            ("days/2026-01-02.md", "Cedar box for @mom\nand [[Garden]] plans"),
+            ("days/2026-12-29.md", "Today, [[garden]]"),
+            ("pages/Garden.md", "Tomatoes"),
+            ("pages/School/Garden.md", "a second one"),
+        ])?
+        assert v.bad.len() == 1 && v.notes.len() == 4
+        let (hits, total) = v.search("CEDAR mom", 10)
+        assert total == 1 && hits[0].title == "2026-01-02" && hits[0].line == "Cedar box for @mom"
+        let (none, zero) = v.search("  ", 10)
+        assert none.len() == 0 && zero == 0
+        let (first, _) = v.search("garden", 10)
+        assert first[0].title == "Garden" && first.len() == 3
+        let t = v.topics()
+        assert t.len() == 2 && t[0].title == "Garden" && t[0].count == 2 && t[1].title == "@mom"
+        assert v.backlinks("garden")[0].title == "2026-12-29" && v.backlinks("garden").len() == 2
+        let past = v.on_this_day("2026-12-29")
+        assert past.len() == 1 && past[0].line == "Snow and cedar smoke"
+        assert v.name("GARDEN") == "Garden" && v.name("@MOM") == "@mom"
+        v.pin("Garden")?
+        assert v.pinned("garden")
+        v.pin("garden")?
+        assert !v.pinned("Garden") && std.sys.Fs.read_text("/v/pinned.txt")? == ""
+    }
+}
+
+test "the day a note was made is kept" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.Tasks.Deterministic, std.sys.Clock = std.sys.Clock.Live } {
+        let v = ready([
+            ("days/2026-01-01.md", "x"),
+            ("pages/Note 2025-03-04 10.20.30.md", "timed"),
+            ("pages/Old.md", "old"),
+            (".history/Old/2025-02-03 101112.md", "older"),
+            (".history/Old/2025-05-03 101112.md", "newer"),
+            ("pages/Told.md", ""),
+            // Two notes that took the name of a deleted one, the second already written down wrong.
+            ("pages/Again.md", "\n## See [[Old]] **now**"),
+            ("pages/Twice.md", ""),
+            (".history/Again/2025-01-01 101112.md", "the first one"),
+            (".history/Again/2025-06-07 101112.md", "this one"),
+            (".trash/Again (deleted 2025-06-01 101112).md", ""),
+            (".trash/Twice (deleted 2025-06-01 101112).md", ""),
+            (".history/Twice/2025-06-09 101112.md", "this one"),
+            ("made.txt", "2024-12-19 told\n2025-01-02 Twice\nnot a line\n2024-01-01 Away for now\n"),
+        ])?
+        let today = stamp(std.sys.Clock.wall().ns)[0..10].clone()
+        assert v.from_day("2025-03-04").len() == 1 && v.from_day("2025-02-03")[0].line == "old" && v.from_day("2024-12-19")[0].title == "Told"
+        assert v.from_day("2025-06-07")[0].line == "See Old now" && v.from_day("2025-06-09")[0].title == "Twice" && v.from_day("2025-01-02").len() == 0
+        // Written down, with what is only away for now.
+        let kept = "2024-01-01 Away for now\n2024-12-19 told\n2025-02-03 Old\n2025-03-04 Note 2025-03-04 10.20.30\n2025-06-07 Again\n2025-06-09 Twice\n"
+        assert std.sys.Fs.read_text("/v/made.txt")? == kept
+        // Another name, another folder and more words change nothing.
+        assert v.rename("Old", "Older")? == "Older"
+        v.move_note("Older", "School")?
+        let i = v.find("Older") ?? 99
+        let _ = v.put(i, "old, and more", std.sys.Clock.wall().ns)
+        let _ = v.save(i)?
+        // A new one is from today, once it has a file.
+        let n = v.open("Fresh")
+        let _ = v.put(n, "new", std.sys.Clock.wall().ns)
+        assert v.from_day(today).len() == 0
+        let _ = v.save(n)?
+        let m = v.open("Named only")
+        v.make("Named only")?
+        assert v.notes[m].made == today && v.from_day(today).len() == 2
+        v.trash("Told")?
+        assert v.from_day("2024-12-19").len() == 0
+        let w = Vault.load("/v")
+        assert w.from_day("2025-02-03")[0].title == "Older" && w.from_day(today).len() == 2 && w.from_day("2024-12-19").len() == 0
+        assert !std.sys.Fs.read_text("/v/made.txt")?.contains("old\n")
+        assert timed("Note 2025-03-04 10.20.30") && !timed("Note éééééééééa") && !timed("Note")
+    }
+}

@@ -1,0 +1,301 @@
+/// The little that has to be asked of Windows itself: the top bar, another window, picking photos, and what was copied.
+namespace tide
+
+@repr(transparent)
+pub struct Handle { priv addr: u64 }
+
+pub extern service Windows {
+    @target(os: "windows")
+    fn handle_of(host: u64) -> Option<Handle> = "blood_win_hwnd_for_host"
+    @target(os: "windows")
+    fn iconic(hwnd: Option<Handle>) -> i32 = "IsIconic"
+    @target(os: "windows")
+    fn set_top(hwnd: Option<Handle>, high: f32, flags: u32, @ptr rects: Option<[f32]>, count: u32) -> u32 = "blood_win_set_titlebar"
+    @target(os: "windows")
+    fn set_buttons(hwnd: Option<Handle>, face: u32, first: u32, shut: u32, ink: u32, on_ink: u32, on: u32, close_ink: u32, close: u32, quiet: u32) -> u32 = "blood_win_set_caption_look"
+    @target(os: "windows")
+    fn open(hwnd: Option<Handle>, @ptr verb: Option<[u16]>, @ptr file: Option<[u16]>, @ptr with: Option<[u16]>, @ptr dir: Option<[u16]>, show: i32) -> Option<Handle> = "ShellExecuteW"
+    @target(os: "windows")
+    fn alloc(flags: u32, n: u64) -> Option<Handle> = "GlobalAlloc"
+    @target(os: "windows")
+    fn free(at: Option<Handle>) -> Option<Handle> = "GlobalFree"
+    @target(os: "windows")
+    fn size(at: Option<Handle>) -> u64 = "GlobalSize"
+    @target(os: "windows")
+    fn lock(at: Option<Handle>) -> Option<Handle> = "GlobalLock"
+    @target(os: "windows")
+    fn unlock(at: Option<Handle>) -> i32 = "GlobalUnlock"
+    @target(os: "windows")
+    fn put(to: Option<Handle>, @ptr from: [u8], n: u64) = "RtlMoveMemory"
+    @target(os: "windows")
+    fn take(@ptr mut to: [u8], from: Option<Handle>, n: u64) = "RtlMoveMemory"
+    @target(os: "windows")
+    fn pick_files(what: Option<Handle>) -> i32 = "GetOpenFileNameW"
+    @target(os: "windows")
+    fn format(@ptr name: [u16]) -> u32 = "RegisterClipboardFormatW"
+    @target(os: "windows")
+    fn open_copied(hwnd: Option<Handle>) -> i32 = "OpenClipboard"
+    @target(os: "windows")
+    fn close_copied() -> i32 = "CloseClipboard"
+    @target(os: "windows")
+    fn copied(format: u32) -> Option<Handle> = "GetClipboardData"
+    @target(os: "windows")
+    fn dropped(at: Option<Handle>, i: u32, @ptr mut to: Option<[u16]>, n: u32) -> u32 = "DragQueryFileW"
+    @target(os: "windows")
+    fn say(hwnd: Option<Handle>, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+    @target(os: "windows")
+    fn set_value(root: Option<Handle>, @ptr at: [u16], @ptr name: [u16], kind: u32, @ptr text: [u16], len: u32) -> i32 = "RegSetKeyValueW"
+    @target(os: "windows")
+    fn get_value(root: Option<Handle>, @ptr at: [u16], @ptr name: [u16], flags: u32, kind: Option<Handle>, @ptr mut to: [u16], @ptr mut len: [u32]) -> i32 = "RegGetValueW"
+    @target(os: "windows")
+    fn drop_value(root: Option<Handle>, @ptr at: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+    @target(os: "windows")
+    fn drop_all(root: Option<Handle>, @ptr at: [u16]) -> i32 = "RegDeleteTreeW"
+    @target(os: "windows")
+    fn changed(event: i32, flags: u32, one: Option<Handle>, two: Option<Handle>) = "SHChangeNotify"
+}
+
+/// Photos from outside, so tests can do without Windows.
+pub service Desk {
+    /// The photos someone picks.
+    fn pick() -> Vec<str>
+    /// The files that were copied.
+    fn files() -> Vec<str>
+    /// The picture that was copied, as a PNG.
+    fn picture() -> Vec<u8>
+    /// Has Windows offer to open files with this command, or takes that back if there is none. Answers whether it did.
+    fn offer(command: str) -> bool
+    /// Windows' own page for choosing what opens files.
+    fn choose()
+}
+
+pub layer Desk.None: Desk {
+    fn pick() -> Vec<str> { [] }
+    fn files() -> Vec<str> { [] }
+    fn picture() -> Vec<u8> { [] }
+    fn offer(command: str) -> bool { command != "no" }
+    fn choose() {}
+}
+
+pub layer Desk.Live: Desk needs { Windows, std.sys.Env } {
+    fn pick() -> Vec<str> { pick_photos() }
+
+    fn offer(command: str) -> bool {
+        withdraw()
+        let ok = true
+        if command.len() > 0 {
+            for (at, name, text) in offering_rows(command) {
+                let said = std.sys.utf8_to_utf16_nul(text)
+                // 1 is text, and its length goes by bytes.
+                if Windows.set_value(USER, below(at).view_of(), std.sys.utf8_to_utf16_nul(name).view_of(), 1, said.view_of(), (said.len() * 2).to_u32()) != 0 { ok = false }
+            }
+            if !ok { withdraw() }
+        }
+        // Explorer looks again at what opens what.
+        Windows.changed(0x8000000, 0, .None, .None)
+        ok
+    }
+
+    fn choose() {
+        let page = std.sys.utf8_to_utf16_nul("ms-settings:defaultapps?registeredAppUser=$LISTED")
+        let verb = std.sys.utf8_to_utf16_nul("open")
+        let _ = Windows.open(.None, .Some(verb.view_of()), .Some(page.view_of()), .None, .None, 1)
+    }
+
+    fn files() -> Vec<str> {
+        let out: Vec<str> = []
+        if Windows.open_copied(.None) == 0 { return out }
+        // 15 is a list of files.
+        let at = Windows.copied(15)
+        if at is .Some(_) {
+            let room: buf<u16> = std.buf.filled<u16>(4096, 0)
+            let none: Option<[u16]> = .None
+            for i in 0..Windows.dropped(at, 0xffffffff, mut none, 0) {
+                let into: Option<[u16]> = .Some(std.buf.slice_mut<u16>(mut room, 0, 4096))
+                let n = Windows.dropped(at, i, mut into, 4096).to_u64()
+                let path = std.sys.utf16_slice_to_utf8(std.buf.slice_mut<u16>(mut room, 0, n)) catch { _ => "" }
+                if path.len() > 0 { out.push(path) }
+            }
+        }
+        let _ = Windows.close_copied()
+        out
+    }
+
+    fn picture() -> Vec<u8> {
+        let out: Vec<u8> = []
+        let kind = Windows.format(std.sys.utf8_to_utf16_nul("PNG").view_of())
+        if Windows.open_copied(.None) == 0 { return out }
+        let at = Windows.copied(kind)
+        if at is .Some(_) {
+            let n = Windows.size(at)
+            let from = Windows.lock(at)
+            if from is .Some(_) && n > 0 && n < 200000000 { out = read_memory(from, n) }
+            let _ = Windows.unlock(at)
+        }
+        let _ = Windows.close_copied()
+        out
+    }
+}
+
+priv fn read_memory(from: Option<Handle>, n: u64) -> Vec<u8> needs { Windows } {
+    let room: buf<u8> = std.buf.filled<u8>(n, 0)
+    Windows.take(mut std.buf.slice_u8_mut(mut room, 0, n), from, n)
+    let out: Vec<u8> = []
+    out.push_bytes(std.buf.slice_u8_mut(mut room, 0, n))
+    out
+}
+
+/// Text the way Windows keeps it, with a zero at the end.
+priv fn wide_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for u in std.sys.utf8_to_utf16_nul(text) { out.push((u & 255).to_u8()); out.push((u >> 8).to_u8()) }
+    out
+}
+
+priv fn number(mut to: Vec<u8>, at: u64, value: u64, bytes: u64) { for i in 0..bytes { to[at + i] = ((value >> (i * 8).to_u32()) & 255).to_u8() } }
+
+/// Room for the names of the files picked.
+const ROOM: u64 = 65536
+
+/// Windows' own box for picking files. What it needs to know is laid out in one block of memory:
+/// 152 bytes of numbers and places, then the kinds of files, then room for the answer.
+priv fn pick_photos() -> Vec<str> needs { Windows } {
+    let kinds: Vec<u8> = wide_bytes("Photos")
+    kinds.push_bytes(wide_bytes("*.png;*.jpg;*.jpeg;*.gif;*.webp").view_of())
+    kinds.push(0)
+    kinds.push(0)
+    let answer = 152 + kinds.len()
+    let total = answer + ROOM
+    // 64 asks for zeros.
+    let block = Windows.alloc(64, total)
+    let base = match block { .Some(h) => h.addr, .None => return [] }
+    let ask: Vec<u8> = []
+    for _ in 0..152u64 { ask.push(0) }
+    number(mut ask, 0, 152, 4)
+    number(mut ask, 24, base + 152, 8)
+    number(mut ask, 44, 1, 4)
+    number(mut ask, 48, base + answer, 8)
+    number(mut ask, 56, ROOM / 2 - 2, 4)
+    // Explorer's box, several files, only ones that exist, and leaving our own folder alone.
+    number(mut ask, 96, 0x81a0c, 4)
+    ask.push_bytes(kinds.view_of())
+    Windows.put(block, ask.view_of(), ask.len())
+    let out: Vec<str> = []
+    if Windows.pick_files(block) != 0 {
+        let all = read_memory(block, total)
+        let parts: Vec<str> = []
+        let word: Vec<u16> = []
+        let i = answer
+        while i + 1 < total {
+            let u = all[i].to_u16() | (all[i + 1].to_u16() << 8)
+            i += 2
+            if u != 0 { word.push(u); continue }
+            if word.len() == 0 { break }
+            parts.push(std.sys.utf16_slice_to_utf8(word.view_of()) catch { _ => "" })
+            word.clear()
+        }
+        // One file comes whole. Several come as their folder and then their names.
+        if parts.len() == 1 { out.push(parts[0].clone()) }
+        for k in 1..parts.len() { out.push("${parts[0]}\\${parts[k]}") }
+    }
+    let _ = Windows.free(block)
+    out
+}
+
+// "Open in Tide". It is only offered: which program opens a file by default is for each person to choose.
+// All of it is for this user alone, and can be taken back whole.
+
+/// The kinds of files, Tide's own name for them, and what it is listed under among the programs.
+const KINDS: [str; 3] = ["md", "markdown", "txt"]
+const NOTE_KIND: str = "TideBlood.Note"
+const LISTED: str = "TideBlood"
+
+/// What belongs to this user.
+const USER: Option<Handle> = Option<Handle>.Some(Handle { addr: 0xffffffff80000001 })
+
+/// Tests write somewhere of their own.
+priv fn below(at: str) -> Vec<u16> needs { std.sys.Env } { std.sys.utf8_to_utf16_nul("${std.sys.Env.var("TIDE_KEYS") ?? "Software"}\\$at") }
+
+/// What double-clicking a file runs. It carries Tide's own folder along, for the colors and the font.
+pub fn opening(program: str, dir: str) -> str { "\"${program.replace("/", "\\")}\" --open \"${dir.replace("/", "\\")}\" \"%1\"" }
+
+/// All there is to write: a key, the name of a value in it, empty for the key itself, and what it says.
+pub fn offering_rows(command: str) -> Vec<(str, str, str)> {
+    let program = command[1..command.find("\" --open") ?? 1].clone()
+    let badge = "$program,0"
+    let own = "Classes\\$NOTE_KIND"
+    let can = "$LISTED\\Capabilities"
+    let out: Vec<(str, str, str)> = [
+        (own.clone(), "", "Note"), ("$own\\DefaultIcon", "", badge.clone()), ("$own\\Application", "ApplicationName", "Tide (Blood)"),
+        ("$own\\shell\\open", "FriendlyAppName", "Tide (Blood)"), ("$own\\shell\\open\\command", "", command.clone()),
+        (can.clone(), "ApplicationName", "Tide (Blood)"), (can.clone(), "ApplicationDescription", "Notes that stay yours"), (can.clone(), "ApplicationIcon", badge.clone()),
+        ("RegisteredApplications", LISTED, "Software\\$can"),
+    ]
+    for kind in KINDS {
+        out.push(("$can\\FileAssociations", ".$kind", NOTE_KIND))
+        out.push(("Classes\\.$kind\\OpenWithProgids", NOTE_KIND, ""))
+        let verb = "Classes\\SystemFileAssociations\\.$kind\\shell\\$LISTED"
+        out.push((verb.clone(), "", "Open in Tide (Blood)"))
+        out.push((verb.clone(), "Icon", badge.clone()))
+        out.push(("$verb\\command", "", command.clone()))
+    }
+    out
+}
+
+/// Takes back all that was written, and nothing else.
+priv fn withdraw() needs { Windows, std.sys.Env } {
+    let _ = Windows.drop_all(USER, below("Classes\\$NOTE_KIND").view_of())
+    let _ = Windows.drop_all(USER, below(LISTED).view_of())
+    let _ = Windows.drop_value(USER, below("RegisteredApplications").view_of(), std.sys.utf8_to_utf16_nul(LISTED).view_of())
+    for kind in KINDS {
+        let _ = Windows.drop_value(USER, below("Classes\\.$kind\\OpenWithProgids").view_of(), std.sys.utf8_to_utf16_nul(NOTE_KIND).view_of())
+        let _ = Windows.drop_all(USER, below("Classes\\SystemFileAssociations\\.$kind\\shell\\$LISTED").view_of())
+    }
+}
+
+/// Whether files open with this command now.
+pub fn is_offered(command: str) -> bool needs { Windows, std.sys.Env } {
+    let room: buf<u16> = std.buf.filled<u16>(4096, 0)
+    let long: buf<u32> = std.buf.filled<u32>(1, 8192)
+    // 2 asks for text.
+    let done = Windows.get_value(USER, below("Classes\\$NOTE_KIND\\shell\\open\\command").view_of(), std.sys.utf8_to_utf16_nul("").view_of(), 2, .None, mut std.buf.slice_mut<u16>(mut room, 0, 4096), mut std.buf.slice_mut<u32>(mut long, 0, 1))
+    if done != 0 { return false }
+    let n: u64 = 0
+    while n < 4095 && room.get(n) != 0 { n += 1 }
+    (std.sys.utf16_slice_to_utf8(std.buf.slice_mut<u16>(mut room, 0, n)) catch { _ => "" }) == command
+}
+
+/// Says something before there is a window to say it in.
+pub fn say_first(text: str) needs { Windows } { let _ = Windows.say(.None, std.sys.utf8_to_utf16_nul(text).view_of(), std.sys.utf8_to_utf16_nul("Tide (Blood)").view_of(), 0x40) }
+
+/// Starts this program again on a file.
+pub fn another_file(dir: str, path: str) needs { Windows, std.os.Libc } {
+    let me = std.sys.utf8_to_utf16_nul(std.os.self_path() ?? "")
+    let verb = std.sys.utf8_to_utf16_nul("open")
+    let with = std.sys.utf8_to_utf16_nul("--open \"$dir\" \"${path.replace("\"", "")}\"")
+    let _ = Windows.open(.None, .Some(verb.view_of()), .Some(me.view_of()), .Some(with.view_of()), .None, 1)
+}
+
+/// Starts this program again on another note.
+pub fn another(dir: str, title: str) needs { Windows, std.os.Libc } {
+    let me = std.sys.utf8_to_utf16_nul(std.os.self_path() ?? "")
+    let verb = std.sys.utf8_to_utf16_nul("open")
+    // Names never hold a double quote, as no file can.
+    let with = std.sys.utf8_to_utf16_nul("\"$dir\" --note \"${title.replace("\"", "")}\"")
+    let _ = Windows.open(.None, .Some(verb.view_of()), .Some(me.view_of()), .Some(with.view_of()), .None, 1)
+}
+
+/// Opens a website in the browser. Only websites: a note must never start a program.
+pub fn show_site(address: str) needs { Windows } {
+    if !(address.starts_with("https://") || address.starts_with("http://")) || address.contains(" ") || address.contains("\"") { return }
+    let place = std.sys.utf8_to_utf16_nul(address)
+    let verb = std.sys.utf8_to_utf16_nul("open")
+    let _ = Windows.open(.None, .Some(verb.view_of()), .Some(place.view_of()), .None, .None, 1)
+}
+
+/// Shows a folder in Explorer.
+pub fn show_folder(dir: str) needs { Windows } {
+    let path = std.sys.utf8_to_utf16_nul(dir.replace("/", "\\"))
+    let verb = std.sys.utf8_to_utf16_nul("explore")
+    let _ = Windows.open(.None, .Some(verb.view_of()), .Some(path.view_of()), .None, .None, 1)
+}

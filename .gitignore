@@ -1,0 +1,5 @@
+dist/
+.blood/
+
+# Kept on the computer only
+/NOTES.md

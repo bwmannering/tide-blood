@@ -1,0 +1,158 @@
+/// Ways out: copies of the whole vault that other programs can read. Nothing here changes the notes.
+namespace tide
+
+pub const FORMATS: [(str, str); 4] = [
+    ("Markdown folder", "One file per day and page. Opens in Obsidian and most note apps."),
+    ("One Markdown file", "Everything in order in a single file. Good for pasting anywhere."),
+    ("Web page", "A clean page to read, share or print. Choose Save as PDF when printing."),
+    ("JSON", "Structured data with dates, people and tags, for other apps and scripts."),
+]
+
+const STYLE: str = "body{max-width:42rem;margin:3rem auto;padding:0 1rem;font:17px/1.65 Literata,Georgia,serif;color:#2b1518}h2{margin-top:3rem;font-size:1.4rem}h2,h3,h4,h5,h6{break-after:avoid;line-height:1.3}strong{color:#9c1f2b}img{max-width:100%;border-radius:8px}blockquote{margin:1rem 0;padding-left:1rem;border-left:3px solid #d8b9b4;color:#5e3f3f}code{font:.88em ui-monospace,Consolas,monospace;background:#f6ebe8;border-radius:4px;padding:.1em .3em}pre{background:#f6ebe8;border-radius:8px;padding:.8rem 1rem;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}pre code{padding:0}hr{border:0;border-top:1px solid #d8b9b4;margin:2rem 0}li:has(>input){list-style:none;margin-left:-1.4rem}@media print{body{margin:0 auto}}"
+
+/// Days in order, then pages. Empty ones are left out.
+priv fn ordered(v: Vault) -> Vec<u64> {
+    let out: Vec<(str, u64)> = []
+    for i in 0..v.notes.len() {
+        if v.notes[i].gone || v.notes[i].text.trim().len() == 0 { continue }
+        out.push(("${if v.notes[i].day { "0" } else { "1" }}${v.notes[i].title.lower()}", i))
+    }
+    out.sort_by({ a, b => a.0.cmp(b.0) })
+    out.map({ x => x.1 })
+}
+
+/// Writes a copy under a new name. Answers where it went and how many notes it holds.
+pub fn export(v: Vault, format: u64, stamp: str) -> (str, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = ordered(v)
+    let into = "${v.dir}/exports"
+    std.sys.Fs.make_dir_all(into)?
+    let out = "$into/Tide (Blood) $stamp${match format { 0 => "", 1 => ".md", 2 => ".html", _ => ".json" }}"
+    if format == 0 {
+        for i in all {
+            let to = "$out${v.notes[i].path[v.dir.len()..v.notes[i].path.len()]}"
+            std.sys.Fs.make_dir_all(std.path.parent(to) ?? out)?
+            std.sys.write_text(to, v.notes[i].text)?
+        }
+        // The days they were made go along, as the new files have dates of their own.
+        let made = ""
+        for m in v.made_list(all) { made.push("${m.day} ${m.title}\n") }
+        if made.len() > 0 { std.sys.write_text("$out/made.txt", made)? }
+        for e in std.sys.Fs.list("${v.dir}/photos") ?? [] {
+            if !(e.kind is .File) { continue }
+            std.sys.Fs.make_dir_all("$out/photos")?
+            std.sys.Fs.write("$out/photos/${e.name}", std.sys.Fs.read("${v.dir}/photos/${e.name}")?)?
+        }
+    } else {
+        let text = match format { 1 => one_file(v, all), 2 => web_page(v, all), _ => json(v, all) }
+        std.sys.write_text(out, text)?
+    }
+    (out, all.len())
+}
+
+priv fn one_file(v: Vault, all: Vec<u64>) -> str {
+    let out = ""
+    for i in all { if out.len() > 0 { out.push("\n") }; out.push("# ${heading(v.notes[i].title)}\n\n${v.notes[i].text.trim_end()}\n") }
+    out
+}
+
+pub fn escape(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+priv fn web_page(v: Vault, all: Vec<u64>) -> str needs { std.sys.Fs } {
+    let name = escape(leaf(v.dir))
+    let out = "<!doctype html>\n<meta charset=\"utf-8\">\n<title>$name</title>\n<style>$STYLE</style>\n<h1>$name</h1>\n"
+    for i in all { out.push("<h2>${escape(heading(v.notes[i].title))}</h2>\n"); out.push(html(v.dir, v.notes[i].text)) }
+    out
+}
+
+/// A note's Markdown as a web page shows it, read the way the page here reads it.
+pub fn html(dir: str, text: str) -> str needs { std.sys.Fs } {
+    let source = ""
+    let code = false
+    for line in text.split("\n") {
+        if is_fence(line, code) { code = !code; source.push("$line\n"); continue }
+        if code { source.push("$line\n"); continue }
+        // A line of dashes is a divider here, never an underline for the words above it.
+        let bare = line.trim()
+        if bare.len() > 0 && (bare.trim_matches("-").len() == 0 || bare.trim_matches("=").len() == 0) { source.push("\n$line\n\n"); continue }
+        let done = ""
+        // Titles go below the note's own.
+        if row_kind(line) >= 1 && row_kind(line) <= 3 { done.push("##") }
+        for p in pieces(line) {
+            let part = line[p.a..p.b]
+            done.push(if p.kind is .Page | .Person | .Tag { "**${target(part)}**" } else { part.clone() })
+        }
+        source.push(done)
+        if bare.len() > 0 { source.push("  ") }
+        source.push("\n")
+    }
+    let out = md.to_html_with(source, md.Options.gfm())
+    // The page stands alone, so photos go inside it.
+    let done = ""
+    let at: u64 = 0
+    loop {
+        let a = out.find_from("src=\"", at) ?? out.len()
+        if a >= out.len() { break }
+        let b = out.find_from("\"", a + 5) ?? out.len()
+        let from = out[a + 5..b].clone()
+        done.push(out[at..a + 5])
+        let name = leaf(from)
+        let data = if from.contains("photos/") { std.sys.Fs.read("$dir/photos/$name") ?? [] } else { [] }
+        if data.len() > 0 {
+            done.push("data:image/${leaf_end(name).replace("jpg", "jpeg")};base64,")
+            done.push(std.enc.base64_str(data.view_of(), .Standard))
+        } else { done.push(from) }
+        at = b
+    }
+    done.push(out[at..out.len()])
+    done
+}
+
+/// What comes after the last dot.
+pub fn leaf_end(name: str) -> str { let at = name.rfind(".") ?? 0; if at == 0 { "" } else { name[at + 1..name.len()].lower() } }
+
+pub fn quote(text: str) -> str {
+    let out = "\""
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 32 && c != '"' && c != '\\' { continue }
+        out.push(text[from..i])
+        from = i + 1
+        if c == '"' { out.push("\\\"") } else if c == '\\' { out.push("\\\\") } else if c == 10 { out.push("\\n") } else if c == 13 { out.push("\\r") } else if c == 9 { out.push("\\t") } else {
+            let hex = "0123456789abcdef"
+            let hi = (c / 16).to_u64()
+            let lo = (c % 16).to_u64()
+            out.push("\\u00${hex[hi..hi + 1]}${hex[lo..lo + 1]}")
+        }
+    }
+    out.push(text[from..text.len()])
+    out.push("\"")
+    out
+}
+
+priv fn json(v: Vault, all: Vec<u64>) -> str {
+    let out = "[\n"
+    let first = true
+    for i in all {
+        let people: Vec<str> = []
+        let tags: Vec<str> = []
+        let links: Vec<str> = []
+        for l in links_in(v.notes[i].text) {
+            let name = quote(l.trim_matches("@#"))
+            match kind_of(l) { .Person => people.push(name), .Tag => tags.push(name), _ => links.push(name) }
+        }
+        if !first { out.push(",\n") }
+        first = false
+        let date = if v.notes[i].day { quote(v.notes[i].title) } else { "null" }
+        let made = if v.notes[i].made.len() > 0 { quote(v.notes[i].made) } else { "null" }
+        out.push("  {\"title\": ${quote(v.notes[i].title)}, \"date\": $date, \"made\": $made, \"folder\": ${quote(v.notes[i].folder)}, \"text\": ${quote(v.notes[i].text)}, \"people\": [${listed(people)}], \"tags\": [${listed(tags)}], \"links\": [${listed(links)}]}")
+    }
+    out.push("\n]\n")
+    out
+}
+
+priv fn listed(all: Vec<str>) -> str {
+    let out = ""
+    for x in all { if out.len() > 0 { out.push(", ") }; out.push(x) }
+    out
+}

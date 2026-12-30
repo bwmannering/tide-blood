@@ -1,0 +1,185 @@
+/// What Tide sees in a note's text: links, people, tags, headings and names. The same rules as the Rust one.
+namespace tide
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Plain, Heading, Page, Person, Tag }
+
+@derive(Copy)
+pub struct Piece { a: u64, b: u64, kind: Kind }
+
+/// Letters, numbers, `_` and `-`. Anything past plain ASCII counts, but for the dashes, quotes and dots.
+fn word_at(s: str, i: u64) -> bool {
+    let c = s.byte(i)
+    if c < 128 { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-' }
+    let from = s.floor_char_boundary(i)
+    !(s.byte(from) == 0xe2 && from + 1 < s.len() && (s.byte(from + 1) == 0x80 || s.byte(from + 1) == 0x81))
+}
+
+/// Cuts one line into plain pieces and links. Together they are the whole line again.
+pub fn pieces(s: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let hashes: u64 = 0
+    while hashes < s.len() && s.byte(hashes) == '#' { hashes += 1 }
+    let base = if hashes > 0 && hashes < s.len() && s.byte(hashes) == ' ' { Kind.Heading } else { Kind.Plain }
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let kind = Kind.Plain
+        let end = i
+        // Nothing in code is a link.
+        if c == '`' { let to = s.find_from("`", i + 1) ?? 0; if to > i + 1 { i = to + 1; continue } }
+        if c == '[' && i + 1 < s.len() && s.byte(i + 1) == '[' {
+            let close = s.find_from("]]", i + 2) ?? 0
+            if close > 0 && s[i + 2..close].trim().len() > 0 { kind = .Page; end = close + 2 }
+        } else if (c == '@' || c == '#') && (i == 0 || (!(word_at(s, i - 1) && s.byte(i - 1) != '_' && s.byte(i - 1) != '-') && s.byte(i - 1) != c)) {
+            end = i + 1
+            while end < s.len() && word_at(s, end) { end += 1 }
+            if end > i + 1 { kind = if c == '@' { .Person } else { .Tag } }
+        }
+        if kind is .Plain { i += 1 } else {
+            if i > from { out.push(Piece { a: from, b: i, kind: base }) }
+            out.push(Piece { a: i, b: end, kind })
+            i = end
+            from = end
+        }
+    }
+    if from < s.len() { out.push(Piece { a: from, b: s.len(), kind: base }) }
+    out
+}
+
+/// The page a link points at: `[[Candy Shop]]` is "Candy Shop", `@mom` stays "@mom".
+pub fn target(piece: str) -> str {
+    let name = if piece.starts_with("[[") && piece.ends_with("]]") && piece.len() >= 4 { piece[2..piece.len() - 2].trim() } else { piece.trim() }
+    // Names become file names, so drop what Windows refuses in one.
+    let out = ""
+    let from: u64 = 0
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 32 || c == 127 || c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+            out.push(name[from..i])
+            out.push("-")
+            from = i + 1
+        }
+    }
+    out.push(name[from..name.len()])
+    while out.ends_with(".") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+pub fn key(title: str) -> str { title.lower() }
+
+/// Whether a text holds a word that is already in small letters, whatever the case it is written in. Makes nothing new, as this looks through every note on every key.
+pub fn holds(text: str, word: str) -> bool {
+    let all = std.bytes.of_str(text)
+    let a: [u8] = all.view_of()
+    let part = std.bytes.of_str(word)
+    let b: [u8] = part.view_of()
+    if b.len == 0 { return true }
+    if b.len > a.len && b.all({ x => x < 128 }) { return false }
+    if !b.all({ x => x < 128 }) { return text.lower().contains(word) }
+    let first = b[0]
+    let i: u64 = 0
+    let last = a.len - b.len
+    while i <= last {
+        if small(a[i]) == first {
+            let k: u64 = 1
+            while k < b.len && small(a[i + k]) == b[k] { k += 1 }
+            if k == b.len { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn small(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// Whether a name is this one, given as `key` makes it.
+pub fn is_key(name: str, id: str) -> bool { if name.len() == id.len() { holds(name, id) } else { key(name) == id } }
+
+pub fn kind_of(title: str) -> Kind {
+    if title.starts_with("@") { .Person } else if title.starts_with("#") { .Tag } else { .Page }
+}
+
+/// Everything a text links to, once each, in the order it comes up.
+pub fn links_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside = false
+    for line in text.lines() {
+        if is_fence(line, inside) { inside = !inside; continue }
+        if inside { continue }
+        for p in pieces(line) {
+            if p.kind is .Page | .Person | .Tag {
+                let name = target(line[p.a..p.b])
+                if !out.any({ x => key(x) == key(name) }) { out.push(name) }
+            }
+        }
+    }
+    out
+}
+
+/// A folder path with every part fit to be a name.
+pub fn clean(folder: str) -> str {
+    let out = ""
+    for part in folder.split("/") {
+        let p = target(part).trim()
+        while p.starts_with(".") { p = p[1..p.len()].trim() }
+        if p.len() == 0 { continue }
+        if out.len() > 0 { out.push("/") }
+        out.push(p)
+    }
+    out
+}
+
+/// A line as it reads, without the Markdown around it. Links keep their marks.
+pub fn plain(line: str) -> str {
+    let s = line.trim()
+    let n: u64 = 0
+    while n < s.len() && s.byte(n) == '#' { n += 1 }
+    if n > 0 && n < s.len() && s.byte(n) == ' ' { s = s[n..s.len()].trim_start() }
+    for mark in ["> ", "- ", "* ", "+ ", "[ ] ", "[x] ", "[X] "] { if s.starts_with(mark) { s = s[mark.len()..s.len()].clone() } }
+    s = s.replace("**", "").replace("~~", "")
+    loop {
+        let a = s.find("![") ?? s.len()
+        if a >= s.len() { break }
+        let m = s.find_from("](", a) ?? 0
+        if m == 0 { break }
+        let b = s.find_from(")", m) ?? 0
+        if b == 0 { break }
+        s = "${s[0..a]}(photo)${s[b + 1..s.len()]}"
+    }
+    s
+}
+
+/// Points photo links at the vault's `photos` folder by way of `up`.
+pub fn photo_links(text: str, up: str) -> str {
+    let out = ""
+    let first = true
+    for part in text.split("](") {
+        if first { out.push(part); first = false; continue }
+        out.push("](")
+        let bare = part.clone()
+        while bare.starts_with("../") { bare = bare[3..bare.len()].clone() }
+        if bare.starts_with("photos/") { out.push(up); out.push(bare) } else { out.push(part) }
+    }
+    out
+}
+
+/// The text with every link to `old` pointing to `new`.
+pub fn relink(text: str, old: str, new: str) -> str {
+    let id = key(old)
+    let out = ""
+    let first = true
+    let inside = false
+    for line in text.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        let fence = is_fence(line, inside)
+        if inside || fence { out.push(line); inside = inside != fence; continue }
+        for p in pieces(line) {
+            let piece = line[p.a..p.b]
+            if p.kind is .Page && key(target(piece)) == id { out.push("[[$new]]") } else if p.kind is .Person | .Tag && key(piece) == id { out.push(new) } else { out.push(piece) }
+        }
+    }
+    out
+}

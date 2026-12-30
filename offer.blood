@@ -1,0 +1,182 @@
+/// The little menus while writing: names after [[, @ or #, and kinds of blocks after a slash.
+namespace tide
+
+pub struct Item { label: str, detail: str }
+
+pub struct Offer {
+    /// The text the choice takes the place of.
+    from: u64
+    to: u64
+    blocks: bool
+    items: Vec<Item>
+    at: u64 = 0
+    /// Whether one was picked with the arrows. Until then Enter still ends a line after a #tag.
+    picked: bool = false
+    langs: bool = false
+}
+
+const BLOCKS: [(str, str, str); 10] = [
+    ("Heading", "Big title", "# "), ("Subheading", "Smaller title", "## "), ("To-do", "A box to check off", "- [ ] "), ("List", "Bullet points", "- "), ("Numbered list", "1, 2, 3", "1. "),
+    ("Quote", "Set words apart", "> "), ("Divider", "A line across", "---"), ("Code", "For code or commands", "```"), ("Photo", "From your files", ""), ("Time", "Right now", ""),
+]
+
+priv fn name_byte(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c >= 128 }
+
+/// Languages for the block started at the caret, those that begin with what is there.
+fn langs_like(part: str, from: u64, to: u64) -> Offer {
+    let want = part.trim().lower()
+    let items: Vec<Item> = []
+    for l in LANGS { if l.0.starts_with(want) || l.1.lower().starts_with(want) || " ${l.2}".contains(" $want") { items.push(Item { label: l.1.clone(), detail: if l.0 == "text" { "No colors" } else { "" } }) } }
+    Offer { from, to, blocks: false, langs: true, items: move items }
+}
+
+/// What to offer for what was just written, if anything.
+pub fn App.offering(s: App) -> Option<Offer> {
+    let at = s.page.caret
+    if at != s.page.anchor { return .None }
+    let a = s.page.line_start(at)
+    let line = s.page.text[a..at]
+    if s.page.fenced(at) is .Some(f) {
+        if f.a != a || at != s.page.line_end(at) { return .None }
+        let o = langs_like(info_of(line), at - info_of(line).len(), at)
+        return if o.items.len() > 0 { .Some(o) } else { .None }
+    }
+    // An odd number of marks before it means it is in a bit of code.
+    if odd_ticks(s.page.text[a..at]) { return .None }
+    let open = line.rfind("[[") ?? line.len()
+    if open < line.len() {
+        let part = line[open + 2..line.len()]
+        if !part.contains("]") && !part.contains("[") { return s.named_like(a + open + 2, at, part, 0) }
+    }
+    let from = line.len()
+    while from > 0 && name_byte(line.byte(from - 1)) { from -= 1 }
+    if from == 0 { return .None }
+    let mark = line.byte(from - 1)
+    let before: u8 = if from >= 2 { line.byte(from - 2) } else { 32 }
+    if mark == '/' && before <= 32 {
+        let want = line[from..line.len()].lower()
+        let items: Vec<Item> = []
+        for b in BLOCKS { if b.0.lower().starts_with(want) || b.0.lower().contains(" $want") { items.push(Item { label: b.0.clone(), detail: b.1.clone() }) } }
+        if items.len() == 0 { return .None }
+        return .Some(Offer { from: a + from - 1, to: at, blocks: true, items: move items })
+    }
+    // Not inside a word, and a lone # may still become a heading.
+    if name_byte(before) || before == '@' || before == '#' { return .None }
+    if mark == '@' || mark == '#' && from < line.len() { return s.named_like(a + from - 1, at, line[from - 1..line.len()], mark) }
+    .None
+}
+
+/// Names that go with what is written so far, those that start with it first, then the most linked.
+priv fn App.named_like(s: App, from: u64, to: u64, part: str, mark: u8) -> Option<Offer> {
+    let want = key(part)
+    let all = s.vault.topics()
+    all.retain({ t => (if mark == 0 { kind_of(t.title) is .Page } else { t.title.byte(0) == mark }) && t.title != part && key(t.title).contains(want) })
+    all.sort_by({ x, y =>
+        let a = key(x.title).starts_with(want)
+        let b = key(y.title).starts_with(want)
+        if a != b { if a { std.Ordering.Less } else { std.Ordering.Greater } } else { y.count.cmp(x.count) }
+    })
+    if all.len() == 0 { return .None }
+    all.truncate(8)
+    .Some(Offer { from, to, blocks: false, items: all.map({ t => Item { label: t.title.clone(), detail: match kind_of(t.title) { .Person => "Person", .Tag => "Tag", _ => "Page" } } }) })
+}
+
+/// Puts the chosen one in.
+pub fn App.take(mut s: App, which: u64) {
+    let o = match s.offer { .Some(o) => o.clone(), .None => return }
+    s.offer = .None
+    if which >= o.items.len() || o.to > s.page.text.len() { return }
+    let label = o.items[which].label.clone()
+    if o.langs {
+        for l in LANGS {
+            if l.1 != label { continue }
+            // On to the first line of code.
+            let bare = s.page.fenced(o.from) is .Some(f) && f.shut == f.body
+            s.page.replace(o.from, o.to, if bare { "${l.0}\n" } else { l.0 }, false)
+            s.page.move_to(o.from + l.0.len() + 1, false)
+        }
+        return
+    }
+    if !o.blocks {
+        let paged = o.from >= 2 && s.page.text[o.from - 2..o.from] == "[["
+        // Brackets already there are used, not doubled.
+        let to = if paged && s.page.text[o.to..s.page.text.len()].starts_with("]]") { o.to + 2 } else { o.to }
+        let put = if paged { "$label]]" } else { "$label " }
+        s.page.replace(o.from, to, put, false)
+        s.page.move_to(o.from + put.len(), false)
+        return
+    }
+    s.page.replace(o.from, o.to, "", false)
+    s.page.move_to(o.from, false)
+    if label == "Photo" { s.jobs.push(.PickPhoto); return }
+    if label == "Time" { s.page.insert("${s.clock()} "); return }
+    if label == "Code" { s.page.fence(); return }
+    if label == "Divider" {
+        let end = s.page.line_end(s.page.caret)
+        s.page.move_to(end, false)
+        s.page.insert(if s.page.text[s.page.line_start(end)..end].trim().len() > 0 { "\n\n---\n" } else { "---\n" })
+        return
+    }
+    for b in BLOCKS { if b.0 == label { s.page.lead(b.2) } }
+}
+
+/// The time of day, like 3:07 PM.
+pub fn App.clock(s: App) -> str {
+    let secs = s.wall / 1000000000 + s.zone
+    let day = ((secs % 86400) + 86400) % 86400
+    let h = day / 3600
+    let m = (day % 3600 / 60).to_u64()
+    "${if h % 12 == 0 { 12 } else { h % 12 }}:${two(m)} ${if h < 12 { "AM" } else { "PM" }}"
+}
+
+/// Puts a mark at the start of each line touched, in place of another, or takes the same one away.
+pub fn Page.lead(mut p: Page, mark: str) {
+    let (from, to) = p.span()
+    let a = p.line_start(from)
+    let b = p.line_end(to)
+    let out = ""
+    let first = true
+    let held = p.text[a..b].clone()
+    for line in held.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        let bare = line.clone()
+        let had = ""
+        for m in ["### ", "## ", "# ", "- [ ] ", "- [x] ", "- ", "1. ", "> "] { if had.len() == 0 && bare.starts_with(m) { had = m.clone(); bare = bare[m.len()..bare.len()].clone() } }
+        if had != mark { out.push(mark) }
+        out.push(bare)
+    }
+    p.replace(a, b, out, false)
+    p.move_to(a + out.len(), false)
+}
+
+/// Sets lines in a list further in or out, and elsewhere puts in some space.
+pub fn Page.tab(mut p: Page, out: bool) {
+    if p.in_code(p.caret) is .Some(f) { p.step(f, out); return }
+    let a = p.line_start(p.caret)
+    let line = p.text[a..p.line_end(p.caret)].clone()
+    let at = p.caret
+    let bare = line.trim_start()
+    if out {
+        let n: u64 = if line.starts_with("  ") { 2 } else { 0 }
+        if n > 0 { p.replace(a, a + n, "", false); p.move_to(if at >= a + n { at - n } else { a }, false) }
+    } else if bare.starts_with("- ") || bare.starts_with("1. ") { p.replace(a, a, "  ", false); p.move_to(at + 2, false) } else { p.insert("    ") }
+}
+
+/// The name of the photo a line is, if it is one.
+pub fn photo_in(line: str) -> str {
+    let s = line.trim()
+    if !s.starts_with("![") || !s.ends_with(")") { return "" }
+    let at = s.find("](") ?? 0
+    if at == 0 { return "" }
+    let path = s[at + 2..s.len() - 1]
+    if !path.contains("photos/") { return "" }
+    let name = path[(path.rfind("/") ?? 0) + 1..path.len()]
+    if name.contains("(") || name.contains("[") { "" } else { name.clone() }
+}
+
+priv fn odd_ticks(line: str) -> bool {
+    let odd = false
+    for i in 0..line.len() { if line.byte(i) == '`' { odd = !odd } }
+    odd
+}

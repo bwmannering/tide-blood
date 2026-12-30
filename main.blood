@@ -1,0 +1,430 @@
+/// The program: opens the window, and passes on what happens in it.
+namespace tide
+
+priv fn App.clipboard(mut s: App, sh: ui.Window) needs { ui.WindowHost } {
+    if s.copy || s.cut {
+        let t = s.page.selected()
+        if t.len() > 0 && sh.clipboard_write(t) && s.cut { s.page.delete(); s.wrote() }
+        s.copy = false
+        s.cut = false
+    }
+    if s.paste {
+        s.paste = false
+        let t = sh.clipboard_read() ?? ""
+        if t.len() == 0 { s.jobs.push(.PastePhoto) } else {
+            s.page.insert(t.replace("\r\n", "\n"))
+            s.wrote()
+        }
+    }
+}
+
+/// Gives the window the chosen typeface. Titles in Blood Tide's own colors are always in Grenze.
+fn App.dress(mut s: App, mut sh: ui.Window, fonts: str) needs { std.sys.Host, ui.WindowHost } {
+    s.rev += 1
+    let face = s.look.face
+    let back = s.look.colors().back
+    let _ = sh.set_theme(if (back >> 16 & 255) + (back >> 8 & 255) + (back & 255) > 384 { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
+    let plain = sh.font(BODY, "$fonts/$face.ttf", 0)
+    let bold = sh.font(BOLD, if face == "Plex" { "$fonts/PlexBold.ttf" } else { "$fonts/$face.ttf" }, 3)
+    let head = if s.look.theme == "Blood Tide" { sh.font(HEAD, "$fonts/Grenze.ttf", 2) } else { sh.font(HEAD, if face == "Plex" { "$fonts/PlexBold.ttf" } else { "$fonts/$face.ttf" }, 2) }
+    let _ = sh.font(TITLE, "tight:$fonts/${if s.look.theme == "Blood Tide" { "Grenze" } else if face == "Plex" { "PlexBold" } else { face.clone() }}.ttf", 2)
+    let marks = sh.font(MARKS, "$fonts/Marks.ttf", 0)
+    // Still readable in the system font, so it goes on without them.
+    let slant = sh.font(SLANT, "$fonts/$face-Italic.ttf", 0)
+    if !slant || !plain || !bold || !head || !marks { std.sys.Stdio.eprintln("fonts not found in $fonts") }
+    s.reface = false
+    s.breaks = Map.new()
+    s.last_cuts = []
+    s.dirty = true
+}
+
+/// Reads the next typeface that Settings shows as itself. Answers whether there are more.
+priv fn App.sample(mut s: App, mut sh: ui.Window, fonts: str) -> bool needs { ui.WindowHost } {
+    let i = s.samples / 2
+    let _ = if s.samples % 2 == 0 { sh.font(SAMPLES + s.samples.to_u8(), "$fonts/${FACES[i]}.ttf", 0) } else { sh.font(SAMPLES + s.samples.to_u8(), if FACES[i] == "Plex" { "$fonts/PlexBold.ttf" } else { "$fonts/${FACES[i]}.ttf" }, 2) }
+    s.samples += 1
+    s.sampled = s.samples >= FACES.len * 2
+    !s.sampled
+}
+
+/// The other thread. It saves and looks over the files, so nothing on the screen waits for the disk.
+priv fn helper(todo: std.sync.Channel<Errand>, done: std.sync.Channel<Done>) needs { std.sys.Fs, std.sys.Clock } {
+    let last: Map<str, i64> = Map.new()
+    loop {
+        let it = todo.recv() catch { std.sync.ChannelClosed => return }
+        let out: Done = match move it {
+            .Look { dir: at, one, known } => {
+                if known is .Some(k) { last = k.clone() }
+                Done.Seen(glance(at, one, mut last))
+            }
+            .Save(c) => Done.Saved(c.write() catch { std.sys.IoError { path, .. } => Saved { i: c.i, text: "", fault: "Could not save $path" } })
+        }
+        let _ = done.try_send(move out)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks, Windows, Desk = Desk.Live } {
+        let here = (std.os.self_path() ?? "").replace("\\", "/")
+        let fonts = "${std.path.parent(here) ?? "."}/fonts"
+        let args = std.os.args()
+        // Without a folder it keeps its own, in the home folder.
+        // Windows sends `--open FOLDER FILE` for a file that was double-clicked, or only the file.
+        let file = ""
+        if args.len() > 2 && args[0] == "--open" { file = args[2].replace("\\", "/"); args = [args[1].clone()] } else if args.len() == 1 && is_file(args[0]) { file = args[0].replace("\\", "/"); args = [] }
+        let dir = if args.len() == 0 || args[0].starts_with("--") { "${(std.sys.Env.var("USERPROFILE") ?? ".").replace("\\", "/")}/Blood Tide" } else { args[0].replace("\\", "/") }
+        while dir.len() > 3 && dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+        let note = if args.len() > 2 && args[1] == "--note" { args[2].clone() } else { "" }
+        run(dir, if args.len() > 1 { args[1].clone() } else { "" }, note, file, here, fonts)
+    }
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .File } catch { std.sys.IoError { .. } => false } }
+
+priv fn run(dir: str, mode: str, note: str, file: str, here: str, fonts: str) -> u8 needs { std.sys.Host, ui.WindowHost, std.tasks.Tasks, Desk, Windows, std.os.Libc } {
+    // `--bench` types and times it. `--look --headless-render FILE.png` draws one picture. Neither opens a window.
+    let look = mode == "--look"
+    let bench = look || mode == "--bench" || mode == "--hold"
+    let t0 = std.perf.now_ns()
+    let mine = if file.len() > 0 { among(dir, file) } else { Option<(str, str)>.None }
+    let s = if file.len() == 0 { App.start(dir) } else if mine is .Some((vault, _)) { App.start("$dir/$vault") } else {
+        App.start_with(dir, file) catch { Trouble { why } => { say_first(why); return 2 } }
+    }
+    // A note of one's own opens as such, in a window that still knows the other vaults.
+    if mine is .Some((_, title)) { s.root = dir.clone(); s.vaults = vaults_in(dir); s.visit(.Note(title)); s.back.clear() }
+    s.opener = opening(here, dir)
+    s.offered = is_offered(s.opener)
+    if note.len() > 0 { s.show(.Note(note.clone())) }
+    let t1 = std.perf.now_ns()
+    if look && std.sys.Env.var("TIDE_WIDE") is .Some(x) { s.w = (std.num.parse_u64(x) catch { _ => 1180 }).to_f32() }
+    if look && std.sys.Env.var("TIDE_HIGH") is .Some(x) { s.h = (std.num.parse_u64(x) catch { _ => 800 }).to_f32() }
+    let sh = ui.Window.open(s.w, s.h, "Tide (Blood)", ui.tokens.Theme.Dark, if bench && !look { ui.SurfaceMode.Headless } else { ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 360.0, min_h_pt: 420.0 } })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let t_open = std.perf.now_ns()
+    s.dress(mut sh, fonts)
+    let t_font = std.perf.now_ns()
+    s.paint_sea(mut sh)
+    if look && (std.sys.Env.var("TIDE_LOOK") ?? "") == "settings" { while s.sample(mut sh, fonts) {} }
+    let w = ui.Scene.open<Msg>(1024, s.w, s.h)
+    let text = ui.OutlineText {}
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(1, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    s.settle(sh)
+    let kind = w.step_host_with(s, mut sh, draw)
+    if bench { let _ = sh.present_offscreen(mut w, kind, false) } else { let _ = sh.present(mut w, kind, w.wants_frame()) }
+    let t2 = std.perf.now_ns()
+    w.input_with(mut s, .Focus { id: page_id() }, draw, on)
+    if bench {
+        std.sys.Stdio.eprintln("notes ${s.vault.notes.len()}; loaded in ${(t1 - t0) / 1000} us; window ${(t_open - t1) / 1000} us; fonts ${(t_font - t_open) / 1000} us; first drawing ${(t2 - t_font) / 1000} us")
+        if look {
+            // TIDE_LOOK says which page to draw instead of today.
+            let at = std.sys.Env.var("TIDE_LOOK") ?? ""
+            if at.len() > 0 {
+                s.visit(match at { "map" => .Atlas, "browse" => .Browse, "settings" => .Settings, "vaults" => .Vaults, "export" => .Export, "cloud" => .Cloud, "marks" | "beside" | "menus" | "words" | "wave" | "photo" => View.Note(s.today.clone()), _ => View.Note(at.clone()) })
+                s.pose(at)
+                s.fade = [1.0, 1.0]
+                if std.sys.Env.var("TIDE_DRAWER") is .Some(_) { s.drawer = true; s.was_folded = false; s.slide = 1.0 }
+                if std.sys.Env.var("TIDE_THEME") is .Some(name) { s.look.theme = name.clone(); s.dress(mut sh, fonts); s.paint_sea(mut sh) }
+                s.work()
+                s.settle(sh)
+                while s.develop(mut sh) { s.settle(sh) }
+                for _ in 0..200u64 { let _ = s.stir(0.016, sh) }
+                w.invalidate()
+            }
+            // The first drawing says where things are, and the second shows them there.
+            for _ in 0..3u64 {
+                let kind = w.step_host_with(s, mut sh, draw)
+                let _ = sh.present_offscreen(mut w, kind, false)
+                if s.roll(mut w) { w.invalidate() }
+                s.settle(sh)
+                if s.roll(mut w) { w.invalidate() }
+            }
+            if std.sys.Env.var("TIDE_DOWN") is .Some(far) { s.go.push(Goal { which: PAGE, to: (std.num.parse_u64(far) catch { _ => 0 }).to_f32(), glide: false }); let _ = s.roll(mut w); for _ in 0..2u64 { w.invalidate(); let kind = w.step_host_with(s, mut sh, draw); let _ = sh.present_offscreen(mut w, kind, false); let _ = s.roll(mut w) } }
+            return 0
+        }
+        if mode == "--hold" {
+            // Stays open for a moment, so its memory can be read.
+            std.sys.Clock.sleep(std.time.Duration { ns: 4000000000 })
+            return 0
+        }
+        return measure(mut s, mut w, mut sh)
+    }
+    let todo: std.sync.Channel<Errand> = std.sync.Channel.new(0)
+    let done: std.sync.Channel<Done> = std.sync.Channel.new(0)
+    scope {
+        let other = fork { helper(todo, done) }
+        window(mut s, mut w, mut sh, mut ev, todo, done, dir, fonts)
+        std.sync.Channel.close(todo)
+        let _ = std.tasks.Task.join_ok(move other)
+    }
+    std.sync.Channel.release(move todo)
+    std.sync.Channel.release(move done)
+    if s.unsaved > 0 { 3 } else { 0 }
+}
+
+/// Waits for what the other thread has in hand, before something that must not run into it.
+priv fn App.wait(mut s: App, done: std.sync.Channel<Done>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    while s.saving is .Some(_) || s.looking { let it = done.recv() catch { std.sync.ChannelClosed => return }; s.done(it) }
+}
+
+/// The shape of the pointer over something: a hand on what can be pressed, a bar where one can type.
+pub fn App.cursor(s: App, w: ui.Scene<Msg>, over: ui.Id) -> ui.PointerCursor {
+    if over == edge_id("edge") || over == edge_id("seam") { return .ResizeEW }
+    if over == page_id() && w.rect_of(page_id()) is .Some(r) && s.pressable(w.eph.pointer_x - r.x, w.eph.pointer_y - r.y) { return .Pointer }
+    if over == page_id() || over == beside_id() || over == title_id() { return .Text }
+    if s.carry is .Some(_) || over.is_none() || over == ui.key("root").child("veil") || over == edge_id("bar page") || over == edge_id("bar beside") || over == edge_id("bar list") { return .Default }
+    if s.view is .Atlas && s.web.over is .Some(_) { return .Pointer }
+    if w.control(over) is .Some(p) {
+        if p.target.action == ui.engine.Action.Field.to_u32() { return .Text }
+        if p.target.action == ui.engine.Action.Press.to_u32() { return .Pointer }
+    }
+    .Default
+}
+
+/// Finds what is under a pointer that stayed where it was while things moved. Answers whether that is something else now.
+pub fn App.over_again(mut s: App, mut w: ui.Scene<Msg>) -> bool {
+    if !(w.eph.pointer is .Hovers) || s.press is .Some(_) || s.carry is .Some(_) || s.view is .Atlas { return false }
+    let was = w.hovered()
+    w.input_with(mut s, .Move { x: w.eph.pointer_x, y: w.eph.pointer_y }, draw, on)
+    w.hovered() != was
+}
+
+/// Runs the window until it is closed.
+priv fn window(mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, mut ev: buf<ui.engine.HostEvent>, todo: std.sync.Channel<Errand>, done: std.sync.Channel<Done>, dir: str, fonts: str) needs { std.sys.Host, ui.WindowHost, std.tasks.Tasks, Desk, Windows, std.os.Libc } {
+    let text = ui.OutlineText {}
+    let open = true
+    let before = std.perf.now_ns()
+    let moving = false
+    let bar: Vec<f32> = []
+    let buttons = ""
+    // Text that moves goes by whole pixels, or it is soft until it stops and then snaps.
+    sh.keep_sharp(true)
+    let heard = before
+    s.rise = 0.0
+    let drawn: u64 = 0
+    // TIDE_TRACE names a file to write how long everything took to.
+    let trace = std.sys.Env.var("TIDE_TRACE") ?? ""
+    let times = Trace {}
+    while open {
+        // Takes in all that is waiting, one at a time as each has to find the caret where the last one left it, and then draws once.
+        let first: ui.engine.HostEvent = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+        for n in 0..64u64 {
+            ev.set(0, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+            open = {
+                let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 1u64)
+                sh.poll_inputs_with(if n > 0 { 0u64 } else { 12u64 }, mut into, mut w, mut s, text, draw, on)
+            }
+            if n == 0 { first = ev.get(0) }
+            s.now = std.perf.now_ns()
+            if !open || ev.get(0).kind == 0 || s.jobs.len() > 0 || s.copy || s.cut || s.paste || s.wants is .Some(_) || s.reface { break }
+            s.settle(sh)
+        }
+        let busy = s.now
+        s.wall = std.sys.Clock.wall().ns
+        if s.copy || s.cut || s.paste { s.clipboard(sh); w.invalidate() }
+        if s.reface { s.dress(mut sh, fonts); s.paint_sea(mut sh); w.invalidate() }
+        // Each typeface takes a moment to read, so that is done one at a time while nothing else goes on, and Settings opens at once.
+        if first.kind != 0 || moving { heard = s.now }
+        if !s.sampled && s.view is .Settings { while s.sample(mut sh, fonts) {}; w.invalidate() } else if !s.sampled && s.now > heard + 700000000 { let _ = s.sample(mut sh, fonts); heard = s.now - 600000000 }
+        let look = "${s.look.theme} ${s.look.accent} ${s.calm}"
+        if look != buttons {
+            // Minimize, maximize and close, drawn like the other small buttons. While focusing they show when pointed at.
+            let t = s.look.colors()
+            if Windows.set_buttons(Windows.handle_of(sh.host_handle()), MARKS.to_u32(), 0xe015, 0xe008, t.faint, t.ink, t.lift, t.dim, t.bad, if s.calm { 1 } else { 0 }) == 1 { buttons = look }
+        }
+        if s.arrive() { w.invalidate() }
+        if s.jobs.len() > 0 {
+            s.wait(done)
+            let naming = s.naming
+            s.work()
+            w.invalidate()
+            if s.naming && !naming { w.input_with(mut s, .Focus { id: s.name_id() }, draw, on) }
+        }
+        if s.aim(w) { w.invalidate() }
+        if s.show is .Some(folder) { show_folder(folder); s.show = .None }
+        if s.site.len() > 0 { show_site(s.site); s.site = "" }
+        if s.file.len() > 0 { another_file(dir, s.file); s.file = "" }
+        if s.another.len() > 0 { another(dir, s.another); s.another = "" }
+        if s.develop(mut sh) { w.invalidate() }
+        let rev = s.rev
+        while done.try_recv() is .Ok(it) { s.done(it) }
+        if s.errand() is .Some(e) { let _ = todo.try_send(move e) }
+        if s.rev != rev { w.invalidate() }
+        let size = w.vp()
+        if size.h != s.h || size.w != s.w { s.sized(size.w, size.h); w.invalidate() }
+        let low = Windows.iconic(Windows.handle_of(sh.host_handle())) != 0
+        if low != s.down_low { s.lowered(low); w.invalidate() }
+        let gone = (s.now - before).to_f32() / 1000000000.0
+        let flows = s.flows(std.num.min(gone, 0.05))
+        s.settle(sh)
+        let moved = s.stir(gone, sh) || flows
+        before = s.now
+        s.boxed = !w.focused().is_none() && w.focused() != page_id()
+        let blinked = s.blink()
+        // What was typed is laid out only now, after the press that brought it was answered.
+        if s.roll(mut w) || moved || blinked || s.shifted { w.invalidate(); s.shifted = false }
+        moving = moved || w.wants_frame_now()
+        if open {
+            let t_step = std.perf.now_ns()
+            let kind = w.step_host_with(s, mut sh, draw)
+            // Things may have moved under a pointer that did not.
+            if s.rev != drawn {
+                drawn = s.rev
+                if s.over_again(mut w) { w.invalidate(); kind = w.step_host_with(s, mut sh, draw) }
+                drawn = s.rev
+            }
+            let t_draw = std.perf.now_ns()
+            if !(kind is .Idle) { let _ = sh.present(mut w, kind, w.wants_frame() || moving); top_bar(s, w, sh, mut bar) }
+            if trace.len() > 0 { times.add(busy, t_step, t_draw, std.perf.now_ns(), kind is .Idle, first) }
+            moving = moving || w.wants_frame_now()
+            // What the pointer is over decides its shape.
+            let over = w.hovered()
+            let _ = sh.set_cursor(s.cursor(w, over))
+        }
+    }
+    s.wait(done)
+    s.keep()
+    if trace.len() > 0 { std.sys.write_text(trace, times.say()) catch { std.sys.IoError { .. } => {} } }
+}
+
+/// For pictures of things that only show while something is going on.
+priv fn App.pose(mut s: App, what: str) needs { std.sys.Fs, std.sys.Clock } {
+    if what == "beside" { s.set_beside("Garden") }
+    if what == "marks" {
+        s.page = Page.of("# A line of every kind\n\nSome **bold words**, some *slanted ones*, ~~a mistake~~, a bit of `code`, a [website](https://example.com) and [[Garden]].\n\n- [ ] Buy flour\n- [x] Feed the starter\n- A point that is quite long, so long in fact that it has to go on to another row, where it should line up with **the words above it** and not the dot\n  - A smaller point\n1. First\n2. Second\n\n> A quote that also takes more room than one row has to give, because whoever said it did not know when to stop talking about the bread they baked.\n\n---\n\n```\nlet x = **not bold**\n```\nThe caret is **here**")
+        s.wrote()
+    }
+    if what == "menus" { s.page.move_to(s.page.text.len(), false); s.page.insert("\n/"); s.wrote(); s.offer = s.offering() }
+    if what == "code" {
+        s.page = Page.of("Run `npm start` first, then #setup it.\n\n```python\n# says hi to @everyone\ndef hello(name, times=3):\n    for i in range(times):\n        print(f\"hi {name}\", i)\n```\n\nA small page:\n\n```html\n<div class=\"card\">\n  <!-- a #note -->\n  <script>const a = [1, 2]; go(a);</script>\n</div>\n```\n\n```\n2 cups flour\n1 egg\n```\n\nThe end.\n")
+        s.wrote()
+        s.page.move_to(0, false)
+    }
+    if what == "langs" { s.page = Page.of("```\nab\n\tcd\n```\n"); s.page.move_to(3, false); s.wrote(); s.offer = s.offering() }
+    if what == "words" { s.page.move_to(0, false); s.page.move_to(s.page.word_right(12), true) }
+    if what == "wave" { s.turn(-1); s.flow = 0.45; s.rev += 1 }
+    if what == "photo" {
+        let dots: Vec<u8> = []
+        for y in 0..200u64 { for x in 0..400u64 { dots.push((x / 2).to_u8()); dots.push((y / 3).to_u8()); dots.push(70); dots.push(255) } }
+        let pic = image.png_encode(image.Image { w: 400, h: 200, pixels: move dots }) ?? []
+        s.put_photo("png", pic) catch { _ => return }
+    }
+}
+
+priv fn edge_id(name: str) -> ui.Id { ui.key("root").child(name).child("x").child("grip") }
+
+priv fn beside_id() -> ui.Id { ui.key("root").child("body").child("main").child("panes").child("beside").child("sheet").child("page") }
+
+/// Finds what is under something being dragged: a folder, another place among the tabs, or the page. Answers whether that changed.
+fn App.aim(mut s: App, w: ui.Scene<Msg>) -> bool {
+    let c = match s.carry { .Some(c) => c.clone(), .None => return false }
+    let list = s.list_id()
+    let left = if s.narrow() { s.side_full() * s.shown() } else { s.side_w() }
+    let into: Option<str> = .None
+    // A tab slides along the bar, and one that holds a note can be pulled out of it.
+    let lane = c.tab is .Some(_) && (!(c.what is .Note(_)) || c.y < TABS + 24.0 && c.x > left)
+    // Over the words of a note, another one goes beside it.
+    let half = !lane && c.what is .Note(_) && s.view is .Note(_) && s.find.value.trim().len() == 0 && c.x >= left && c.y >= TABS + 8.0
+    // Days, people and topics have no folder.
+    let homely = match c.what { .Note(t) => !is_day(t) && kind_of(t) is .Page, _ => true }
+    if lane {
+        if c.tab is .Some(i) { into = .Some("${s.lane().lands(i, c.dx)}") }
+    } else if !half && homely && w.rect_of(list) is .Some(all) && c.x >= all.x && c.x < all.x + all.w && c.y >= all.y {
+        // Below the folders is no folder.
+        into = .Some("")
+        for f in s.vault.folders {
+            if c.what is .Folder(own) && inside(f, own) { continue }
+            if w.rect_of(list.child("dir $f")) is .Some(r) && c.y >= r.y - 1.5 && c.y < r.y + r.h + 1.5 { into = .Some(f.clone()) }
+        }
+    }
+    if (into ?? "-") == (c.into ?? "-") && half == c.half && lane == c.lane { return false }
+    s.rev += 1
+    s.carry = .Some(Carry { into, half, lane, ..c })
+    true
+}
+
+/// Tells Windows which part of the top is ours to press. The rest moves the window.
+priv fn top_bar(s: App, w: ui.Scene<Msg>, sh: ui.Window, mut last: Vec<f32>) needs { Windows, ui.WindowHost } {
+    let side = s.side_id().child("top")
+    let tabs = ui.key("root").child("body").child("main").child("tabs")
+    let ids: Vec<ui.Id> = [side.child("vault"), side.child("fold"), tabs.child("unfold"), tabs.child("back"), tabs.child("lane"), tabs.child("add")]
+    let rects: Vec<f32> = []
+    // An open menu may reach up there.
+    if s.menu is .Some(_) { rects.push(0.0); rects.push(0.0); rects.push(s.w - 150.0); rects.push(TABS) }
+    // The drawer covers all of it, and what is scrolled up there can be anything.
+    if s.narrow() && s.shown() > 0.0 { rects.push(0.0); rects.push(0.0); rects.push(s.w - 150.0); rects.push(TABS) }
+    if s.short() && s.rolls[LIST].at > 0.0 { rects.push(0.0); rects.push(0.0); rects.push(s.side_full() * s.shown()); rects.push(TABS) }
+    for id in ids { if w.rect_of(id) is .Some(r) && r.y < TABS { rects.push(r.x); rects.push(r.y); rects.push(r.w); rects.push(r.h) } }
+    if rects == last { return }
+    if Windows.set_top(Windows.handle_of(sh.host_handle()), TABS, 0, .Some(rects.view_of()), (rects.len() / 4).to_u32()) == 1 { last = move rects }
+}
+
+/// Types 400 letters into the open note, drawing each one, and says how long they took.
+priv fn measure(mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.Window) -> u8 needs { std.sys.Host, ui.WindowHost } {
+    if (std.sys.Env.var("TIDE_LOOK") ?? "") == "map" {
+        s.visit(.Atlas)
+        let mind: Vec<u64> = []
+        let all: Vec<u64> = []
+        let _ = s.stir(0.003, sh)
+        for _ in 0..240u64 {
+            let a = std.perf.now_ns()
+            let _ = s.stir(0.003, sh)
+            let b = std.perf.now_ns()
+            w.invalidate()
+            let kind = w.step_host_with(s, mut sh, draw)
+            let c = std.perf.now_ns()
+            let _ = sh.present_offscreen(mut w, kind, false)
+            mind.push(b - a)
+            all.push(c - a)
+        }
+        mind.sort()
+        all.sort()
+        std.sys.Stdio.eprintln("map with ${s.web.dots.len()} dots and ${s.web.ties.len()} lines, ${s.web.inks.len()} strokes: moving it ${mind[120] / 1000} us, with drawing ${all[120] / 1000} us typical, ${all[236] / 1000} us slow")
+        return 0
+    }
+    let took: Vec<u64> = []
+    let think: Vec<u64> = []
+    for i in 0..400u64 {
+        let a = std.perf.now_ns()
+        w.input_with(mut s, if i % 7 == 6 { .Key { key: .Space } } else { .Commit { text: "e" } }, draw, on)
+        s.settle(sh)
+        let kind = w.step_host_with(s, mut sh, draw)
+        let b = std.perf.now_ns()
+        let _ = sh.present_offscreen(mut w, kind, false)
+        took.push(std.perf.now_ns() - a)
+        think.push(b - a)
+    }
+    took.sort()
+    think.sort()
+    std.sys.Stdio.eprintln("typed ${words(s.page.text)} words, ${s.page.text.len()} letters; each letter: ${took[200] / 1000} us typical, ${took[392] / 1000} us slow, ${took[399] / 1000} us worst; of it before the GPU ${think[200] / 1000} us")
+    0
+}
+
+/// How long each turn of the loop took, for finding what is slow in a real window.
+priv struct Trace { other: Vec<u64> = [], step: Vec<u64> = [], show: Vec<u64> = [], gap: Vec<u64> = [], late: Vec<u64> = [], last: u64 = 0, idle: u64 = 0, from: u64 = 0, born: u64 = 0, notes: str = "" }
+
+priv fn Trace.add(mut t: Trace, busy: u64, step: u64, draw: u64, end: u64, idle: bool, ev: ui.engine.HostEvent) {
+    if t.born == 0 { t.born = busy }
+    if end - busy > 8000000 { t.notes.push("  at ${(busy - t.born) / 1000000} ms: before ${(step - busy) / 1000} us, drawing ${(draw - step) / 1000} us, showing ${(end - draw) / 1000} us, ${(busy - t.last) / 1000} us after the one before, event ${ev.kind}\n") }
+    // Leaves out the moment the window appears.
+    if busy - t.born < 2500000000 { t.last = end; t.from = ev.t_ns; return }
+    t.other.push(step - busy)
+    if idle { t.idle += 1; return }
+    t.step.push(draw - step)
+    t.show.push(end - draw)
+    // Frames right after one another, not pauses.
+    if t.last > 0 && end - t.last < 100000000 { t.gap.push(end - t.last) }
+    t.last = end
+    if ev.t_ns > t.from && ev.t_ns < end { t.late.push(end - ev.t_ns); t.from = ev.t_ns }
+}
+
+priv fn Trace.say(mut t: Trace) -> str {
+    "frames ${t.step.len()}, nothing to draw ${t.idle}\n${row("before drawing", mut t.other)}${row("drawing", mut t.step)}${row("showing", mut t.show)}${row("frame to frame", mut t.gap)}${row("event to shown", mut t.late)}slow ones:\n${t.notes}"
+}
+
+priv fn row(name: str, mut all: Vec<u64>) -> str {
+    let n = all.len()
+    if n == 0 { return "$name: none\n" }
+    all.sort()
+    "$name: ${all[n / 2] / 1000} us typical, ${all[n * 95 / 100] / 1000} us slow, ${all[n * 99 / 100] / 1000} us very slow, ${all[n - 1] / 1000} us worst (${n})\n"
+}

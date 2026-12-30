@@ -1,0 +1,1371 @@
+/// What is open, and what happens when something is pressed. Touches neither the disk nor the screen:
+/// what needs the disk is put down as a `Job` and done right after, by `App.work`.
+namespace tide
+
+pub struct Carry { what: View, tab: Option<u64>, x: f32, y: f32, into: Option<str> = .None, moved: bool = false, half: bool = false, dx: f32 = 0.0, lane: bool = false }
+
+@derive(Eq)
+pub enum View { Note(str), Folder(str), Browse, Settings, Past(str), Vaults, Atlas, Export, Cloud }
+
+pub struct Tab { view: View, page: Page = Page {}, top: f32 = 0.0, id: u64 = 0 }
+
+/// A note in All notes or in a folder: its name, how it starts, and where it is and when it changed.
+pub struct Card { title: str, start: str, foot: str, lines: u64 }
+
+/// What is done while writing goes on, so that nothing on the screen waits for the disk.
+pub enum Errand { Save(Chore), Look { dir: str, one: str, known: Option<Map<str, i64>> } }
+
+pub enum Done { Saved(Saved), Seen(Glance) }
+
+/// A right-click menu: what it is about and where.
+pub struct Menu { what: View, x: f32, y: f32, moving: bool = false, sure: bool = false, dots: bool = false }
+
+pub enum Job {
+    Rename { from: str, to: str }
+    RenameFolder { from: str, to: str }
+    Move { what: View, into: str }
+    Delete(View)
+    Pin(str)
+    NewFolder(str)
+    Versions(str)
+    Restore { title: str, when: str }
+    Look
+    Enter(str)
+    ListVaults
+    PickPhoto
+    PastePhoto
+    Export(u64)
+    ShowFolder
+    Window(str)
+    RenameVault { from: str, to: str }
+    /// Has Windows offer to open files in Tide, or no longer.
+    Offer(bool)
+    /// Windows' own page for choosing what opens them.
+    Choose
+}
+
+pub struct App {
+    vault: Vault
+    /// The folder all vaults are in, and the names of those vaults. Empty if a single one was opened.
+    root: str = ""
+    vaults: Vec<str> = []
+    /// How many notes each of those holds.
+    counts: Vec<u64> = []
+    look: Look = Look {}
+    /// A single file from anywhere is open, and nothing of the vaults.
+    lone: bool = false
+    /// What Windows runs to open a file, and whether it was told to.
+    opener: str = ""
+    offered: bool = false
+    /// A file to open in a window of its own.
+    file: str = ""
+    unit: f32 = 1.0
+    /// The typeface has to be read again.
+    reface: bool = false
+    view: View = View.Browse
+    tabs: Vec<Tab> = []
+    tab: u64 = 0
+    back: Vec<View> = []
+    turned: Vec<str> = []
+    menu: Option<Menu> = .None
+    /// The box for a new name, while something is being named.
+    naming: bool = false
+    name: ui.TextField = ui.TextField {}
+    filter: ui.TextField = ui.TextField {}
+    kind: u64 = 0
+    order: u64 = 0
+    folded: bool = false
+    /// In a narrow window the sidebar is a drawer over the page, and this is whether it is open.
+    drawer: bool = false
+    /// The sidebar on its way in or out: whether it was folded, how far along it is, and how much of it showed when it set off.
+    was_folded: bool = false
+    slide: f32 = 1.0
+    slid_from: f32 = 1.0
+    /// The sidebar comes in from the left when the window comes back from the taskbar: how far along that is.
+    entry: f32 = 1.0
+    /// The window is down in the taskbar.
+    down_low: bool = false
+    skip: u64 = 0
+    links: Vec<str> = []
+    mentions: Vec<Hit> = []
+    before: Vec<Hit> = []
+    /// The notes made on the open day.
+    that: Vec<Hit> = []
+    versions: Vec<str> = []
+    past: str = ""
+    past_when: str = ""
+    web: Web = Web {}
+    /// The links the map was made from, to know when to make it again.
+    webbed: bool = false
+    sliding: bool = false
+    beside: Option<Beside> = .None
+    /// Whether the note being written in is the one on the right.
+    right: bool = false
+    offer: Option<Offer> = .None
+    /// Focus mode: only the page, and only the paragraph being written.
+    calm: bool = false
+    photos: Map<str, Photo>
+    wanted: Vec<str> = []
+    /// Being dragged: what, where, and the folder or tab it is over.
+    carry: Option<Carry> = .None
+    exported: str = ""
+    /// A folder to show in Explorer, and a note to open in a window of its own.
+    show: Option<str> = .None
+    another: str = ""
+    vault_name: ui.TextField = ui.TextField {}
+    renaming: str = ""
+    zone: i64 = 0
+    /// The calendar shows days, months or years.
+    span: u64 = 0
+    /// The month before this one, while one flows into the other.
+    was_month: std.time.Date
+    flow: f32 = 1.0
+    flow_way: f32 = 1.0
+    rolled: f32 = 0.0
+    /// Laying out the other side, which must not start over with this one.
+    turned_over: bool = false
+    jobs: Vec<Job> = []
+    wants: Option<str> = .None
+    wall: i64 = 0
+
+    page: Page = Page {}
+    at: u64 = 0
+    today: str = ""
+    month: std.time.Date
+    find: ui.TextField = ui.TextField {}
+    trouble: str = ""
+    rows: Vec<Row> = []
+    /// The text the rows belong to. Only this is drawn, as the page can change before the next layout.
+    laid: str = ""
+    /// Goes up when anything but the page has to be drawn again.
+    rev: u64 = 0
+    marks: Vec<Mark> = []
+    breaks: Map<str, Cuts>
+    /// The paragraph wrapped last, for the next letter in it.
+    last_line: str = ""
+    last_cuts: Vec<u64> = []
+    last_kind: u8 = 0
+    last_hang: f32 = 0.0
+    last_look: Vec<Span> = []
+    /// What was selected when the rows were made.
+    laid_at: Held = Held { x: 0, y: 0 }
+    /// A website to show.
+    site: str = ""
+    /// When an edge was last taken hold of, to notice two presses in a row.
+    held: u64 = 0
+    caret_row: u64 = 0
+    caret_x: f32 = 0.0
+    /// Kept while going up and down through shorter lines.
+    goal_x: f32 = -1.0
+    /// The words, the caret or what is selected moved since the page was last drawn.
+    shifted: bool = false
+    /// The block of code that was just copied, and until when that is said.
+    copied: u64 = 0
+    copied_till: u64 = 0
+    /// Everything that scrolls, by `PAGE`, `OTHER` and `LIST`, and where to go next.
+    rolls: [Roll; 3] = [Roll {}, Roll {}, Roll {}]
+    go: Vec<Goal> = []
+    /// How far down their pages the words of a note and of the one beside it start.
+    page_y: [f32; 2] = [136.0, 136.0]
+    /// Where the handle of a scroll bar was taken hold of, and how far down things were.
+    taken_y: f32 = 0.0
+    taken_at: f32 = 0.0
+    /// The caret blinks, starting over when something is pressed.
+    lit: bool = true
+    pressed_at: u64 = 0
+    /// Something other than the page has the keyboard, such as Search.
+    boxed: bool = false
+    count: u64 = 0
+    /// What All notes and folders show, worked out when something changes.
+    cards: Vec<Card> = []
+    days: Vec<Hit> = []
+    found: Vec<Hit> = []
+    total: u64 = 0
+    dealt: str = ""
+    /// Notes changed since they were last handed over for saving, and the one being saved.
+    stale: Vec<u64> = []
+    saving: Option<u64> = .None
+    looking: bool = false
+    looked: Map<str, i64>
+    /// The vault the other thread was last told about.
+    told: str = ""
+    /// The pictures of the waves, and the glow behind the map.
+    sea: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
+    glow: ui.ImageId = ui.ImageId.none()
+    wet: str = ""
+    rise: f32 = 1.0
+    /// How far the page and the one beside it have faded in.
+    fade: [f32; 2] = [1.0, 1.0]
+    /// How many tabs there have been. Each keeps its number wherever it goes.
+    born: u64 = 0
+    /// Goes up while the calendar flows, which is all that is drawn again for it.
+    wave: u64 = 0
+    /// Where the notes in the sidebar start.
+    list_y: f32 = 480.0
+    /// The typefaces are only read for Settings, where each is shown.
+    sampled: bool = false
+    samples: u64 = 0
+    width: f32 = 0.0
+    w: f32 = 1180.0
+    h: f32 = 800.0
+    press: Option<Press> = .None
+    down: bool = false
+    updown: i32 = 0
+    copy: bool = false
+    cut: bool = false
+    paste: bool = false
+    dirty: bool = true
+    /// The caret moved, so it has to be brought into view.
+    follow: bool = true
+    unsaved: u64 = 0
+    now: u64 = 0
+    /// When the last thing was pressed or written, and when the files were last looked over.
+    typed_at: u64 = 0
+    watched: u64 = 0
+}
+
+pub enum Msg {
+    Go(View)
+    InTab(View)
+    Today
+    NewNote(str)
+    NewTab
+    Tab(u64)
+    Shut(u64)
+    NextTab
+    Back
+    Month(i32)
+    ThisMonth
+    Find(ui.FieldChange)
+    Filter(ui.FieldChange)
+    Name(ui.FieldChange)
+    Named
+    Unnamed
+    Naming
+    RenameThis(View)
+    Kind(u64)
+    Order(u64)
+    Turn(str)
+    Fold
+    /// Closes the drawer.
+    Shade
+    Ask(Menu)
+    Quit
+    Moving
+    Sure
+    Do(Job)
+    See(str)
+    Theme(str)
+    Face(str)
+    Size(u64)
+    Skip
+    Asks(bool)
+    /// Starts writing with the question of the day.
+    Answer
+    Seek
+    Help
+    Coffee
+    /// The handle of a scroll bar: which, whether it was just taken, and where it is.
+    Slide(u64, bool, f32)
+    Down(Press)
+    Drag(Press)
+    Up
+    Type(str)
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Dismiss
+    Beside(View)
+    Swap(Press)
+    CloseBeside
+    /// The two notes change places.
+    Flip
+    /// The edge of the sidebar, or the one between two notes, and where it is dragged to.
+    Edge(bool, bool, f32)
+    EdgeDone
+    Offered(u64)
+    Mark(str)
+    Calm
+    Carry(Carry)
+    Drop
+    VaultName(ui.FieldChange)
+    MakeVault
+    VaultNaming(str)
+    Accent(str)
+    Span(u64)
+    Jump(std.time.Date)
+    Roll(f32)
+    MapDown(f32, f32)
+    MapMove(f32, f32)
+    MapUp(bool)
+    MapLeave
+    MapWheel(f32)
+    Flat(bool)
+    Play
+    Day(f32)
+    DayUp
+}
+
+fn main_id() -> ui.Id { ui.key("root").child("body").child("main") }
+
+pub fn title_id() -> ui.Id { main_id().child("panes").child("note").child("sheet").child("top").child("line").child("title") }
+
+pub fn page_id() -> ui.Id { main_id().child("panes").child("note").child("sheet").child("page") }
+
+/// Whatever scrolls, by `PAGE`, `OTHER` and `LIST`.
+fn App.roll_id(s: App, which: u64) -> ui.Id {
+    if which == LIST { return if s.short() { s.side_id() } else { s.list_id() } }
+    if which == OTHER { return main_id().child("panes").child("beside").child("sheet") }
+    if s.view is .Note(_) && s.find.value.trim().len() == 0 { main_id().child("panes").child("note").child("sheet") } else { main_id().child("page").child("sheet") }
+}
+
+pub fn App.name_id(s: App) -> ui.Id {
+    let top = s.roll_id(PAGE).child("top")
+    (if s.view is .Note(_) { top.child("line") } else { top }).child("naming").child("name")
+}
+
+/// What the sidebar's parts are in. In a short window all of them scroll together.
+pub fn App.side_id(s: App) -> ui.Id {
+    let side = ui.key("root").child(if s.narrow() { "drawer" } else { "body" }).child("side")
+    if s.short() { side.child("all") } else { side }
+}
+
+pub fn App.list_id(s: App) -> ui.Id { s.side_id().child("notes").child("list") }
+
+pub fn App.find_id(s: App) -> ui.Id { s.side_id().child("start").child("seek").child("find") }
+
+pub fn App.title(s: App) -> str { if s.view is .Note(t) { t.clone() } else { "" } }
+
+/// Leaves what is open, remembering it for Back.
+pub fn App.visit(mut s: App, view: View) {
+    s.drawer = false
+    if view == s.view { return }
+    s.back.push(s.view.clone())
+    if s.back.len() > 100 { let _ = s.back.try_remove(0) }
+    s.show(view)
+}
+
+/// Shows something in the tab that is open.
+pub fn App.show(mut s: App, view: View) {
+    s.rev += 1
+    s.drawer = false
+    if s.view != view { s.fade[PAGE] = 0.0 }
+    s.view = view.clone()
+    s.pressed_at = s.now
+    s.lit = true
+    s.naming = false
+    s.menu = .None
+    s.past = ""
+    s.past_when = ""
+    s.press = .None
+    s.updown = 0
+    s.offer = .None
+    s.exported = ""
+    s.renaming = ""
+    s.go.push(Goal { which: PAGE, to: 0.0, glide: false })
+    if s.view is .Note(title) {
+        s.at = s.vault.open(title)
+        // As it is written, whatever the link said.
+        s.view = .Note(s.vault.notes[s.at].title.clone())
+        s.page = Page.of(s.vault.notes[s.at].text)
+        s.goal_x = -1.0
+        s.dirty = true
+        // The top is what a note opens at.
+        s.follow = false
+        s.learn()
+    }
+    if s.view is .Past(title) { s.jobs.push(.Versions(title.clone())) }
+    if s.view is .Vaults { s.jobs.push(.ListVaults) }
+    if s.view is .Vaults { s.vault_name.set("") }
+    if s.view is .Atlas { s.web.set_flat(s.look.flat); s.web.rebuild(s.vault); s.webbed = false }
+    if s.tab < s.tabs.len() { s.tabs[s.tab].view = s.view.clone() }
+}
+
+/// What the open note links to and is mentioned in.
+fn App.learn(mut s: App) {
+    let title = s.title()
+    if title.len() == 0 { return }
+    s.links = s.vault.notes[s.at].links.clone()
+    s.mentions = s.vault.backlinks(title)
+    s.before = if is_day(title) { s.vault.on_this_day(title) } else { [] }
+    s.that = if is_day(title) { s.vault.from_day(title) } else { [] }
+}
+
+/// Puts the open page away in its tab.
+priv fn App.stash(mut s: App) {
+    if s.tab >= s.tabs.len() { return }
+    s.tabs[s.tab].page = s.page.clone()
+    s.tabs[s.tab].top = s.rolls[PAGE].at
+}
+
+pub fn App.switch(mut s: App, to: u64) {
+    if to >= s.tabs.len() { return }
+    s.stash()
+    s.tab = to
+    let view = s.tabs[to].view.clone()
+    let page = s.tabs[to].page.clone()
+    let top = s.tabs[to].top
+    s.show(view)
+    // With its caret and what can be undone, unless the note changed meanwhile.
+    if s.view is .Note(_) && page.text == s.page.text { s.page = move page }
+    if s.view is .Note(_) { s.go.push(Goal { which: PAGE, to: top, glide: false }) }
+}
+
+pub fn App.open_tab(mut s: App, view: View) {
+    // What is open already is gone to, not opened twice.
+    for i in 0..s.tabs.len() { if s.tabs[i].view == view { if i != s.tab { s.switch(i) }; return } }
+    s.stash()
+    s.born += 1
+    s.tabs.push(Tab { view: view.clone(), id: s.born })
+    s.tab = s.tabs.len() - 1
+    s.show(view)
+}
+
+pub fn App.shut(mut s: App, which: u64) {
+    if s.tabs.len() < 2 || which >= s.tabs.len() { return }
+    s.stash()
+    let _ = s.tabs.try_remove(which)
+    if which < s.tab { s.tab -= 1; s.rev += 1; return }
+    if which == s.tab {
+        let to = if s.tab >= s.tabs.len() { s.tabs.len() - 1 } else { s.tab }
+        s.tab = s.tabs.len()
+        s.switch(to)
+    }
+}
+
+/// A name not taken yet.
+fn App.blank(s: App, base: str) -> str {
+    let n: u64 = 1
+    loop {
+        let name = if n == 1 { base.clone() } else { "$base $n" }
+        if s.vault.find(name) is .None && !s.vault.folders.any({ f => key(leaf(f)) == key(name) }) { break name }
+        n += 1
+    }
+}
+
+priv fn App.new_note(mut s: App, folder: str) {
+    let title = s.unnamed()
+    let _ = s.vault.open_in(title, folder)
+    s.stash()
+    s.born += 1
+    s.tabs.push(Tab { view: View.Note(title.clone()), id: s.born })
+    s.tab = s.tabs.len() - 1
+    s.show(.Note(title))
+}
+
+/// Whether a note still has the name it was given when it was made.
+pub fn nameless(title: str) -> bool {
+    if title == "Untitled" || title.starts_with("Note ") && timed(title) { return true }
+    title.starts_with("Untitled ") && std.bytes.of_str(title[9..]).view_of().all({ b => b >= '0' && b <= '9' })
+}
+
+/// What a note is called until it has a name: when it was made.
+priv fn App.unnamed(s: App) -> str {
+    let at = s.wall / 1000000000 + s.zone
+    loop {
+        let secs = ((at % 86400 + 86400) % 86400).to_u64()
+        let name = "Note ${day_name(std.time.civil_from_days((at - secs.to_i64()) / 86400))} ${two(secs / 3600)}.${two(secs / 60 % 60)}.${two(secs % 60)}"
+        if s.vault.find(name) is .None { break name }
+        at += 1
+    }
+}
+
+fn App.start_naming(mut s: App, text: str) {
+    s.rev += 1
+    s.naming = true
+    s.name.set(if nameless(text) { "" } else { text })
+    s.name.select_all()
+}
+
+/// The words in the naming box are the new name.
+priv fn App.named(mut s: App) {
+    if !s.naming { return }
+    s.naming = false
+    s.rev += 1
+    let to = s.name.value.trim()
+    match s.view {
+        .Note(title) => if to.len() > 0 && to != title { s.jobs.push(.Rename { from: title.clone(), to }) }
+        .Folder(path) => if to.len() > 0 && to != leaf(path) { s.jobs.push(.RenameFolder { from: path.clone(), to }) }
+        _ => {}
+    }
+}
+
+/// Something is now called something else: everywhere it is open follows.
+fn App.went(mut s: App, change: |View| -> Option<View>) {
+    s.rev += 1
+    for i in 0..s.tabs.len() { if change(s.tabs[i].view) is .Some(v) { s.tabs[i].view = v } }
+    for i in 0..s.back.len() { if change(s.back[i]) is .Some(v) { s.back[i] = v } }
+    if change(s.view) is .Some(v) { s.view = v }
+    if s.beside is .Some(b) && change(View.Note(b.title.clone())) is .Some(.Note(to)) { s.beside = .Some(Beside { title: to.clone(), ..b.clone() }) }
+    if s.menu is .Some(m) && change(m.what) is .Some(to) { s.menu = .Some(Menu { what: to, ..m.clone() }) }
+    for i in 0..s.jobs.len() { if s.jobs[i] is .Pin(t) && change(View.Note(t.clone())) is .Some(.Note(to)) { s.jobs[i] = .Pin(to.clone()) } }
+}
+
+/// Something is gone: nothing shows it any more.
+fn App.left(mut s: App, gone: |View| -> bool) {
+    s.rev += 1
+    s.back.retain({ v => !gone(v) })
+    let i: u64 = 0
+    while i < s.tabs.len() {
+        if gone(s.tabs[i].view) && s.tabs.len() > 1 && i != s.tab { let _ = s.tabs.try_remove(i); if i < s.tab { s.tab -= 1 } } else { i += 1 }
+    }
+    if s.beside is .Some(b) && gone(View.Note(b.title.clone())) { s.beside = .None; s.right = false }
+    if gone(s.view) { let to = s.back.try_pop() ?? View.Note(s.today.clone()); s.show(to) }
+}
+
+fn App.renamed_note(mut s: App, from: str, to: str) {
+    s.went({ v => if v is .Note(t) && key(t) == key(from) { .Some(View.Note(to.clone())) } else { .None } })
+    s.learn()
+    // Its own text may hold the name too.
+    if s.view is .Note(_) && s.page.text != s.vault.notes[s.at].text { s.page = Page.of(s.vault.notes[s.at].text); s.dirty = true }
+}
+
+pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Drop && s.carry is .None { return move cmds }
+    if s.lone && !s.alone_may(msg) { return move cmds }
+    // Carried away and brought back: let go of, not opened.
+    if (msg is .Go(_) | .Tab(_)) && s.carry is .Some(_) { s.carry = .None; s.rev += 1; return move cmds }
+    let write = false
+    let typed = false
+    let naming = s.naming
+    // Whatever is not writing may change what is around the page.
+    if !(msg is .Type(_) | .Key { .. } | .Down(_) | .Drag(_) | .Up | .Offered(_) | .Slide(_, _, _) | .MapMove(_, _) | .MapDown(_, _) | .MapLeave | .MapWheel(_) | .Day(_) | .Carry(_)) { s.rev += 1 }
+    if !(msg is .Name(_) | .Named | .Unnamed) && s.naming { s.named() }
+    if !(msg is .Type(_) | .Key { .. } | .Offered(_) | .Drag(_) | .Up | .Slide(_, _, _)) { s.offer = .None }
+    if msg is .Type(_) | .Key { .. } | .Down(_) { s.pressed_at = s.now; s.typed_at = s.now }
+    // The cursor in a text box stays while something is written there.
+    if msg is .Find(_) | .Name(_) | .VaultName(_) | .Filter(_) | .Seek | .Naming { s.pressed_at = s.now; s.lit = true }
+    match move msg {
+        .Go(view) => {
+            s.find.set("")
+            s.visit(view)
+            cmds.focus(page_id())
+        }
+        .InTab(view) => { s.menu = .None; s.open_tab(view); cmds.focus(page_id()) }
+        .Today => {
+            s.find.set("")
+            s.visit(.Note(s.today.clone()))
+            s.month = date_of(s.today) ?? s.month
+            s.month = first_of(s.month)
+            cmds.focus(page_id())
+        }
+        .NewNote(folder) => { s.menu = .None; s.find.set(""); s.new_note(folder); cmds.focus(page_id()) }
+        .NewTab => { s.find.set(""); s.new_note(""); cmds.focus(page_id()) }
+        .Asks(on) => { s.look.asks = on; s.jobs.push(.Look) }
+        .Answer => {
+            s.page.move_to(0, false)
+            s.page.insert("> ${question(date_of(s.today) ?? s.month, s.skip)}\n\n")
+            write = true
+            cmds.focus(page_id())
+        }
+        .Help => { s.visit(.Settings); s.go.push(Goal { which: PAGE, to: 1240.0 * s.unit, glide: true }) }
+        .Coffee => s.site = COFFEE
+        .Slide(which, start, y) => {
+            let r = s.rolls[which]
+            if start { s.taken_y = y; s.taken_at = r.at } else {
+                let long = r.high - bar_h(r)
+                if long > 1.0 { s.go.push(Goal { which, to: clamp(s.taken_at + (y - s.taken_y) * r.most / long, 0.0, r.most), glide: false }) }
+            }
+        }
+        .Tab(i) => { if i != s.tab { s.switch(i) }; cmds.focus(page_id()) }
+        .Shut(i) => { s.shut(i); cmds.focus(page_id()) }
+        .NextTab => { if s.tabs.len() > 1 { s.switch((s.tab + 1) % s.tabs.len()) }; cmds.focus(page_id()) }
+        .Back => if s.back.try_pop() is .Some(v) { s.show(v); cmds.focus(page_id()) }
+        .Month(n) => s.turn(n)
+        .ThisMonth => { s.span = 0; s.flow_to(first_of(date_of(s.today) ?? s.month)) }
+        .Span(n) => { s.span = n; s.flow = 1.0 }
+        .Jump(d) => { s.span = if s.span > 0 { s.span - 1 } else { 0 }; s.month = first_of(d); s.flow = 1.0 }
+        .Roll(dy) => {
+            s.rolled += dy
+            if s.rolled >= 40.0 { s.rolled = 0.0; s.turn(1) }
+            if s.rolled <= -40.0 { s.rolled = 0.0; s.turn(-1) }
+        }
+        .Beside(view) => if view is .Note(title) {
+            s.menu = .None
+            s.set_beside(title)
+            cmds.focus(page_id())
+        }
+        .Swap(p) => { s.swap(); s.right = !s.right; s.press = .Some(p); s.down = !p.follow; cmds.focus(page_id()) }
+        .Edge(side, start, x) => {
+            let twice = start && s.held > 0 && s.now - s.held < 450000000
+            if start { s.held = s.now }
+            if side {
+                if twice { s.look.side = 284 } else if !start { s.look.side = std.num.clamp(x, 220.0, 460.0).to_u64() }
+            } else {
+                let left = s.w - s.room_w()
+                if twice { s.look.split = 50 } else if !start { s.look.split = std.num.clamp((s.w - x) / s.room_w() * 100.0 + 0.5, 25.0, 75.0).to_u64() }
+                let _ = left
+            }
+            s.rev += 1
+        }
+        .EdgeDone => s.jobs.push(.Look)
+        .Flip => if s.beside is .Some(_) { s.right = !s.right; s.fade = [0.0, 0.0]; cmds.focus(page_id()) }
+        .CloseBeside => { s.beside = .None; s.right = false; cmds.focus(page_id()) }
+        .Offered(i) => { s.take(i); write = true; cmds.focus(page_id()) }
+        .Mark(m) => {
+            if m == "[[" { s.page.hold("[[", "]]") } else if m == "# " || m == "> " { s.page.lead(m) } else if m == "`" && s.page.selected().contains("\n") { s.page.fence() } else { s.page.wrap(m) }
+            write = true
+            cmds.focus(page_id())
+        }
+        .Calm => { s.calm = !s.calm; s.folded = s.calm || s.lone; s.drawer = false; cmds.focus(page_id()) }
+        .Carry(c) => {
+            // What it is over is found out later, and is what it was until then.
+            let old = if s.carry is .Some(o) { o.clone() } else { Carry { lane: c.tab is .Some(_), ..c.clone() } }
+            s.carry = .Some(Carry { into: old.into.clone(), half: old.half, lane: old.lane, ..c })
+        }
+        .Drop => { s.drop(); cmds.focus(page_id()) }
+        .VaultName(c) => { let _ = s.vault_name.apply_change(c) }
+        .MakeVault => {
+            let name = clean(s.vault_name.value)
+            if name.len() > 0 {
+                if s.renaming.len() > 0 { s.jobs.push(.RenameVault { from: s.renaming.clone(), to: name }) } else { s.jobs.push(.Enter(name)) }
+            }
+            s.vault_name.set("")
+            s.renaming = ""
+        }
+        .VaultNaming(name) => { s.vault_name.set(name); s.vault_name.select_all(); s.renaming = name.clone(); cmds.focus(vault_id()) }
+        .Accent(name) => { s.look.accent = name; s.jobs.push(.Look) }
+        .Find(c) => { let _ = s.find.apply_change(c) }
+        .Filter(c) => { let _ = s.filter.apply_change(c) }
+        .Name(c) => { let _ = s.name.apply_change(c) }
+        .Named => { s.named(); cmds.focus(page_id()) }
+        .Unnamed => { s.naming = false; cmds.focus(page_id()) }
+        .Naming => {
+            s.menu = .None
+            if s.view is .Note(t) && !is_day(t) { s.start_naming(t.clone()) }
+            if s.view is .Folder(f) { s.start_naming(leaf(f)) }
+        }
+        .RenameThis(view) => {
+            s.visit(view)
+            if s.view is .Note(t) { s.start_naming(t.clone()) }
+            if s.view is .Folder(f) { s.start_naming(leaf(f)) }
+        }
+        .Kind(k) => s.kind = k
+        .Order(k) => s.order = k
+        .Turn(f) => if s.turned.contains(f) { s.turned.retain({ x => x != f }) } else { s.turned.push(f) }
+        .Fold => if s.narrow() { s.drawer = !s.drawer } else { s.folded = !s.folded }
+        .Shade => s.drawer = false
+        .Ask(m) => s.menu = .Some(m)
+        .Quit => {
+            if s.menu is .None && s.find.value.len() == 0 && s.calm { s.calm = false; s.folded = s.lone }
+            s.menu = .None
+            s.drawer = false
+            s.find.set("")
+            cmds.focus(page_id())
+        }
+        .Moving => if s.menu is .Some(m) { s.menu = .Some(Menu { moving: true, ..m.clone() }) }
+        .Sure => if s.menu is .Some(m) { s.menu = .Some(Menu { sure: true, ..m.clone() }) }
+        .Do(job) => { s.menu = .None; s.jobs.push(job) }
+        .See(when) => { s.past_when = when.clone(); s.jobs.push(.Versions(if s.view is .Past(t) { t.clone() } else { "" })) }
+        .Theme(name) => { s.look.theme = name; s.look.accent = ""; s.reface = true; s.jobs.push(.Look) }
+        .Face(name) => { s.look.face = name; s.unit = face_scale(s.look.face) * s.look.size.to_f32() / 100.0; s.reface = true; s.jobs.push(.Look) }
+        .Size(n) => { s.look.size = n; s.unit = face_scale(s.look.face) * n.to_f32() / 100.0; s.reface = true; s.jobs.push(.Look) }
+        .Skip => s.skip += 1
+        .MapDown(x, y) => s.web.down(x, y)
+        .MapMove(x, y) => s.web.point(x, y)
+        .MapLeave => { s.web.pointer = .None; s.web.quiet = 0.0 }
+        .MapWheel(dy) => s.web.wheel(dy)
+        .MapUp(tab) => if s.web.up() is .Some(title) { if tab { s.open_tab(.Note(title)) } else { s.visit(.Note(title)) } }
+        .Flat(flat) => { s.look.flat = flat; s.web.set_flat(flat); s.jobs.push(.Look) }
+        .Play => {
+            s.web.playing = !s.web.playing
+            if s.web.playing && s.web.now >= s.web.last { s.web.now = s.web.first }
+            s.web.play_at = (s.web.now - s.web.first).to_f32()
+        }
+        .DayUp => s.sliding = false
+        .Day(part) => {
+            s.sliding = true
+            s.web.playing = false
+            s.web.quiet = 0.0
+            s.web.now = s.web.first + (clamp(part, 0.0, 1.0) * (s.web.last - s.web.first).to_f32() + 0.5).to_i64()
+        }
+        .Seek => { if s.narrow() { s.drawer = true } else { s.folded = false }; cmds.focus(s.find_id()) }
+        .Down(p) => { s.down = !p.follow; s.press = .Some(p); cmds.focus(page_id()) }
+        .Drag(p) => if s.down { s.press = .Some(p) }
+        .Up => s.down = false
+        .Type(t) => { if t != "`" || !s.page.tick() { s.page.insert(t) }; write = true; typed = true }
+        .Dismiss => s.trouble = ""
+        .Key { key, mods } => {
+            let had = s.offer is .Some(_)
+            write = press(mut s, key, mods)
+            typed = had && write && key is .Backspace
+        }
+    }
+    if s.naming && !naming { cmds.focus(s.name_id()) }
+    if write { s.wrote() }
+    if typed { s.offer = s.offering() } else if write { s.offer = .None }
+    move cmds
+}
+
+/// What can be done with a single file from anywhere.
+priv fn App.alone_may(s: App, msg: Msg) -> bool {
+    match msg {
+        .Go(.Note(t)) => key(t) == key(s.vault.notes[0].title)
+        .Go(.Past(_)) | .Do(.Restore { .. }) => true
+        .Go(_) | .InTab(_) | .Today | .NewNote(_) | .NewTab | .Tab(_) | .Shut(_) | .NextTab | .Naming | .RenameThis(_) | .Fold | .Ask(_) | .Do(_) | .Seek | .Help | .Beside(_) | .Carry(_) => false
+        _ => true
+    }
+}
+
+pub fn App.wrote(mut s: App) {
+    if !(s.view is .Note(_)) { return }
+    let was = s.vault.notes[s.at].text.len() == 0
+    let moved = s.vault.put(s.at, s.page.text, s.wall)
+    if moved { s.links = s.vault.notes[s.at].links.clone() }
+    // Marks the day in the calendar, puts a new note in the list, and what a search finds.
+    if moved || s.find.value.len() > 0 || (s.page.text.len() == 0) != was { s.rev += 1 }
+    s.dirty = true
+    if s.beside is .Some(b) && b.at == s.at { s.beside = .Some(Beside { page: Page.of(s.page.text), dirty: true, ..b.clone() }) }
+    s.follow = true
+    s.goal_x = -1.0
+    if !s.stale.contains(s.at) { s.stale.push(s.at) }
+    if s.unsaved == 0 { s.unsaved = s.now + 1 }
+}
+
+/// Answers whether the text may have changed.
+priv fn press(mut s: App, key: ui.KeyIn, m: ui.Mods) -> bool {
+    if !(s.view is .Note(_)) { return false }
+    let p = s.page.caret
+    s.follow = true
+    if s.offer is .Some(o) {
+        let last = o.items.len() - 1
+        if key is .Down { s.offer = .Some(Offer { at: if o.picked || o.blocks { if o.at >= last { 0 } else { o.at + 1 } } else { 0 }, picked: true, ..o.clone() }); return false }
+        if key is .Up { s.offer = .Some(Offer { at: if o.at == 0 { last } else { o.at - 1 }, picked: true, ..o.clone() }); return false }
+        if key is .Escape { s.offer = .None; return false }
+        if key is .Tab || key is .Enter && (o.picked || o.blocks) { let which = o.at; s.take(which); return true }
+        if !(key is .Backspace) { s.offer = .None }
+    }
+    if !(key is .Up | .Down) { s.goal_x = -1.0 }
+    match key {
+        .Tab => { s.page.tab(m.shift); return true }
+        .Enter => { if m.cmd { if !s.page.leave() { s.page.check() } } else { s.page.enter() }; return true }
+        .Space => { s.page.insert(" "); return true }
+        .Backspace => {
+            if !m.cmd && s.page.drop_block() { return true }
+            // A photo goes as a whole.
+            let a = s.page.line_start(p)
+            if s.page.anchor == p && p == s.page.line_end(p) && photo_in(s.page.text[a..p]).len() > 0 { s.page.replace(a, p, "", false); s.page.move_to(a, false); return true }
+            if m.cmd && s.page.anchor == p { s.page.move_to(s.page.word_left(p), true) }
+            s.page.backspace()
+            return true
+        }
+        .Delete => { s.page.delete(); return true }
+        .Left => s.page.move_to(if m.cmd { s.page.word_left(p) } else { s.page.before(p) }, m.shift)
+        .Right => s.page.move_to(if m.cmd { s.page.word_right(p) } else { s.page.after(p) }, m.shift)
+        .Home => s.page.move_to(if m.cmd || s.caret_row >= s.rows.len() { 0 } else { s.rows[s.caret_row].a }, m.shift)
+        .End => s.page.move_to(if m.cmd { s.page.text.len() } else { s.page.line_end(p) }, m.shift)
+        .Up => s.updown = if m.shift { -2 } else { -1 }
+        .Down => s.updown = if m.shift { 2 } else { 1 }
+        .PageUp | .PageDown => {
+            let far = s.room() * 0.88
+            s.go.push(Goal { which: PAGE, to: clamp(s.rolls[PAGE].to + (if key is .PageUp { 0.0 - far } else { far }), 0.0, s.rolls[PAGE].most), glide: true })
+            s.follow = false
+        }
+        .Char { ch } => {
+            if ch == 'a' { s.page.anchor = 0; s.page.caret = s.page.text.len(); s.follow = false }
+            if ch == 'c' { s.copy = true }
+            if ch == 'x' { s.cut = true }
+            if ch == 'v' { s.paste = true }
+            if ch == 'z' { if m.shift { s.page.go_forward() } else { s.page.go_back() }; return true }
+            if ch == 'y' { s.page.go_forward(); return true }
+            if ch == 'b' { s.page.wrap("**"); return true }
+            if ch == 'i' { s.page.wrap("*"); return true }
+            if ch >= '1' && ch <= '3' { s.page.head((ch - 48).to_u64()); return true }
+        }
+        _ => {}
+    }
+    false
+}
+
+/// Does what was put down, one after the other, and says so if something did not work.
+pub fn App.work(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Desk } {
+    while s.jobs.len() > 0 {
+        let job = s.jobs.try_remove(0) ?? { break }
+        s.rev += 1
+        try { s.one(job)? } catch { Trouble { why } => s.trouble = why }
+    }
+}
+
+priv fn App.one(mut s: App, job: Job) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Desk } fails { Trouble } {
+    match job {
+        .Rename { from, to } => {
+            let got = s.vault.rename(from, to)?
+            s.vault.make(got)?
+            s.renamed_note(from, got)
+        }
+        .RenameFolder { from, to } => { let got = s.vault.rename_folder(from, to)?; s.folder_went(from, got) }
+        .Move { what: .Note(title), into } => { s.vault.move_note(title, into)?; s.renamed_note(title, title) }
+        .Move { what: .Folder(path), into } => { let got = s.vault.move_folder(path, into)?; s.folder_went(path, got) }
+        .Move { .. } => {}
+        .Delete(.Note(title)) => {
+            s.vault.trash(title)?
+            s.left({ v => v is .Note(t) && key(t) == key(title) || v is .Past(t) && key(t) == key(title) })
+            s.learn()
+        }
+        .Delete(.Folder(path)) => { s.vault.remove_folder(path)?; s.left({ v => v is .Folder(f) && f == path }) }
+        .Delete(_) => {}
+        .Pin(title) => s.vault.pin(title)?
+        .NewFolder(top) => {
+            let name = s.blank("New folder")
+            let path = if top.len() == 0 { name } else { "$top/$name" }
+            s.vault.new_folder(path)?
+            if top.len() > 0 && !s.turned.contains(top) { s.turned.push(top.clone()) }
+            s.visit(.Folder(path.clone()))
+            s.start_naming(leaf(path))
+        }
+        .Versions(title) => {
+            s.keep()
+            s.versions = s.vault.versions(title)
+            if s.past_when.len() == 0 && s.versions.len() > 0 { s.past_when = s.versions[0].clone() }
+            s.past = if s.past_when.len() > 0 { s.vault.version(title, s.past_when)? } else { "" }
+        }
+        .Restore { title, when } => {
+            let text = s.vault.version(title, when)?
+            let i = s.vault.open(title)
+            // Whatever is there now becomes an earlier version itself.
+            s.vault.notes[i].kept = 0
+            let _ = s.vault.put(i, text, s.wall)
+            s.unsaved = 1
+            s.visit(.Note(title.clone()))
+        }
+        .Look => if s.root.len() > 0 {
+            try { std.sys.write_text("${s.root}/blood-tide-settings.txt", s.look.write())? } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not save the settings." } }
+        }
+        .ListVaults => { s.vaults = vaults_in(s.root); s.counts = s.vaults.map({ v => notes_under("${s.root}/$v") }) }
+        .Offer(on) => {
+            if !Desk.offer(if on { s.opener } else { "" }) { fail Trouble { why: "Windows did not take that." } }
+            s.offered = on
+        }
+        .Choose => Desk.choose()
+        .PickPhoto => {
+            for path in Desk.pick() { s.add_photo(path)? }
+        }
+        .PastePhoto => {
+            for path in Desk.files() { if is_photo(leaf_end(path)) { s.add_photo(path)?; return } }
+            let data = Desk.picture()
+            if data.len() > 0 { s.put_photo("png", data)? }
+        }
+        .Export(format) => {
+            s.keep()
+            try {
+                let (path, n) = export(s.vault, format, stamp(s.wall + s.zone * 1000000000))?
+                s.exported = "Exported $n notes to $path"
+            } catch { std.sys.IoError { path, .. } => fail Trouble { why: "The export did not finish: could not write $path" } }
+        }
+        .ShowFolder => s.show = .Some(s.root.clone())
+        .Window(title) => { s.keep(); s.another = title.clone() }
+        .RenameVault { from, to } => {
+            if from == to { return }
+            s.keep()
+            if s.unsaved > 0 { fail Trouble { why: "Something is not saved yet, so this vault keeps its name." } }
+            if vaults_in(s.root).any({ v => key(v) == key(to) && key(v) != key(from) }) { fail Trouble { why: "There is already a vault called $to." } }
+            try { std.sys.Fs.rename("${s.root}/$from", "${s.root}/$to")? } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not rename $from. Another program may have it open." } }
+            if leaf(s.vault.dir) == from { s.jobs.push(.Enter(to.clone())) }
+            s.vaults = vaults_in(s.root)
+        }
+        .Enter(name) => {
+            s.keep()
+            if s.unsaved > 0 { fail Trouble { why: "Something is not saved yet, so this vault stays open." } }
+            try { std.sys.Fs.make_dir_all("${s.root}/$name/pages")? } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not make $name." } }
+            s.vault = Vault.load("${s.root}/$name")
+            s.stale.clear()
+            s.told = ""
+            s.looked = Map.new()
+            s.beside = .None
+            s.right = false
+            s.photos = Map.new()
+            s.look.vault = name.clone()
+            s.jobs.push(.Look)
+            s.back.clear()
+            s.turned.clear()
+            s.tab = 0
+            s.born += 1
+            s.tabs = [Tab { view: View.Note(s.today.clone()), id: s.born }]
+            s.show(.Note(s.today.clone()))
+            s.say_bad()
+        }
+    }
+}
+
+priv fn App.folder_went(mut s: App, from: str, to: str) {
+    s.turned = s.turned.map({ f => if inside(f, from) { "$to${f[from.len()..f.len()]}" } else { f.clone() } })
+    s.went({ v => if v is .Folder(f) && inside(f, from) { .Some(View.Folder("$to${f[from.len()..f.len()]}")) } else { .None } })
+    s.renamed_note(s.title(), s.title())
+}
+
+fn App.say_bad(mut s: App) {
+    if s.vault.bad.len() == 1 { s.trouble = s.vault.bad[0].clone() }
+    if s.vault.bad.len() > 1 { s.trouble = "${s.vault.bad[0]} (and ${s.vault.bad.len() - 1} more)" }
+}
+
+/// Where the coffee link goes.
+const COFFEE: str = "https://www.buymeacoffee.com/bwmannering"
+
+/// How many notes are in a vault, without reading them.
+priv fn notes_under(dir: str) -> u64 needs { std.sys.Fs } {
+    let all: Vec<str> = []
+    let none: Vec<str> = []
+    walk(mut all, mut none, "$dir/days", "", 0)
+    walk(mut all, mut none, "$dir/pages", "", 0)
+    all.len()
+}
+
+fn vaults_in(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(root) ?? [] { if e.kind is .Dir && !e.name.starts_with(".") { out.push(e.name.clone()) } }
+    out
+}
+
+/// Saves whatever changed, and says so if something went wrong.
+pub fn App.keep(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    s.unsaved = 0
+    for i in 0..s.vault.notes.len() {
+        if s.vault.notes[i].text == s.vault.notes[i].known { continue }
+        try {
+            if s.vault.save(i)? is .Some(copy) { s.elsewhere(i, copy) }
+        } catch { std.sys.IoError { path, .. } => { s.trouble = "Could not save $path"; s.unsaved = s.now + 1 } }
+    }
+}
+
+/// Looks for what other programs did, right now.
+pub fn App.outside(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    if s.looked.len() == 0 { s.looked = s.vault.times() }
+    let g = glance(s.vault.dir, if s.lone { s.vault.notes[0].path } else { "" }, mut s.looked)
+    s.news(g)
+}
+
+/// Takes in what other programs did.
+priv fn App.news(mut s: App, g: Glance) needs { std.sys.Fs, std.sys.Clock } {
+    if g.dir != s.vault.dir { return }
+    if s.lone { if g.paths.len() > 0 && s.saving is .None { s.again(0) }; return }
+    if s.vault.arrivals(g) { s.rev += 1; s.learn() }
+    for path in g.paths {
+        // Its own saving is seen here too, and is no news.
+        if s.vault.find(path[(path.rfind("/") ?? 0) + 1..path.len() - 3]) is .Some(i) && s.saving != .Some(i) { s.again(i) }
+    }
+}
+
+/// The next thing for the other thread: a note once writing pauses or has gone on for a while, or a look at the files.
+pub fn App.errand(mut s: App) -> Option<Errand> {
+    let calm = s.now > s.typed_at + 350000000
+    if s.saving is .None && s.unsaved > 0 && (calm || s.now > s.unsaved + 2000000000) {
+        while s.stale.try_pop() is .Some(i) {
+            if s.vault.chore(i) is .Some(c) { s.saving = .Some(i); return .Some(.Save(c)) }
+        }
+        s.unsaved = 0
+    }
+    if !s.looking && s.saving is .None && s.now > s.watched + 1500000000 { s.looking = true; let first = s.told != s.vault.dir; s.told = s.vault.dir.clone(); return .Some(.Look { dir: s.vault.dir.clone(), one: if s.lone { s.vault.notes[0].path.clone() } else { "" }, known: if first { .Some(s.vault.times()) } else { .None } }) }
+    .None
+}
+
+pub fn App.done(mut s: App, d: Done) needs { std.sys.Fs, std.sys.Clock } {
+    match d {
+        .Seen(g) => { s.looking = false; s.watched = s.now; s.news(g) }
+        .Saved(it) => {
+            s.saving = .None
+            let i = it.i
+            if s.vault.saved(it) is .Some(copy) { s.elsewhere(i, copy) }
+            // A new note shows on the calendar, and on the page of its day.
+            if it.made.len() > 0 {
+                s.rev += 1
+                s.learn()
+                if s.beside is .Some(b) && b.title == it.made { s.beside = .Some(Beside { that: s.vault.from_day(it.made), dirty: true, ..b.clone() }) }
+            }
+            if it.fault.len() > 0 { s.trouble = it.fault.clone(); s.typed_at = s.now + 1000000000 }
+            // Written on meanwhile, or not saved: once more.
+            if s.vault.notes[i].text != s.vault.notes[i].known && !s.vault.notes[i].gone && !s.stale.contains(i) { s.stale.push(i) }
+            s.unsaved = if s.stale.len() > 0 { s.now + 1 } else { 0 }
+        }
+    }
+}
+
+priv fn App.elsewhere(mut s: App, i: u64, copy: str) {
+    s.trouble = "${s.vault.notes[i].title} was also changed somewhere else. You are seeing yours, and the other one is kept beside it as \"$copy\"."
+    s.rev += 1
+}
+
+/// Opens a folder of vaults, or a single vault.
+pub fn App.start(dir: str) -> App needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let t = std.sys.Clock.wall()
+    let off = std.sys.Clock.zone_offset(t) catch { std.sys.IoError { .. } => 0 }
+    let now = std.time.civil_from_days((t.ns / 1000000000 + off) / 86400)
+    let one = there_dir("$dir/days") || there_dir("$dir/pages")
+    let root = if one { std.path.parent(dir) ?? "" } else { dir.clone() }
+    let look = Look.read(std.sys.Fs.read_text("$root/blood-tide-settings.txt") catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" })
+    let all = if one { [] } else { vaults_in(root) }
+    let name = if all.contains(look.vault) { look.vault.clone() } else if all.len() > 0 { all[0].clone() } else { "My notes" }
+    let s = App { vault: Vault.load(if one { dir.clone() } else { "$dir/$name" }), root, vaults: move all, look: move look, today: day_name(now), month: first_of(now), was_month: first_of(now), photos: Map.new(), zone: off, breaks: Map.new(), wall: t.ns, looked: Map.new() }
+    s.unit = face_scale(s.look.face) * s.look.size.to_f32() / 100.0
+    s.tabs = [Tab { view: View.Note(s.today.clone()) }]
+    s.show(.Note(s.today.clone()))
+    s.say_bad()
+    s
+}
+
+/// Opens one file from anywhere. The folder is only for the colors, the font and its earlier versions.
+pub fn App.start_with(dir: str, path: str) -> App needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    let v = Vault.alone(dir, path)?
+    let title = v.notes[0].title.clone()
+    // Only today's page of an empty vault is read on the way.
+    let s = App.start("$dir/.files")
+    s.root = dir.clone()
+    s.look = Look.read(std.sys.Fs.read_text("$dir/blood-tide-settings.txt") catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" })
+    s.unit = face_scale(s.look.face) * s.look.size.to_f32() / 100.0
+    s.vault = move v
+    s.vaults = []
+    s.lone = true
+    s.folded = true
+    s.was_folded = true
+    s.w = 820.0
+    s.h = 860.0
+    s.back.clear()
+    s.show(.Note(title))
+    s
+}
+
+/// A link in a file from anywhere goes to a note beside that.
+fn App.beside_it(mut s: App, title: str) needs { std.sys.Fs } {
+    let path = "${s.vault.home}/$title.md"
+    s.rev += 1
+    if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } { s.file = path } else { s.trouble = "There is no \"$title.md\" beside this file." }
+}
+
+fn there_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+/// Goes where a link in the text was pressed. That is only known after measuring.
+pub fn App.arrive(mut s: App) -> bool needs { std.sys.Fs } {
+    let to = match s.wants { .Some(title) => title.clone(), .None => return false }
+    s.wants = .None
+    if s.lone { s.beside_it(to) } else { s.visit(.Note(to)) }
+    true
+}
+
+/// How much of the sidebar shows, from 0 to 1.
+pub fn App.shown(s: App) -> f32 { s.shown_if(s.away()) }
+
+/// Whether the sidebar is put away, or on its way there.
+pub fn App.away(s: App) -> bool { if s.narrow() { !s.drawer } else { s.folded } }
+
+pub fn App.shown_if(s: App, away: bool) -> f32 {
+    let to: f32 = if away { 0.0 } else { 1.0 }
+    if s.slide >= 1.0 { to } else { s.slid_from + (to - s.slid_from) * ease(s.slide, 0.25, 0.1, 0.25, 1.0) }
+}
+
+/// How far the sidebar reaches into the window.
+pub fn App.side_w(s: App) -> f32 { if s.narrow() { 0.0 } else { std.f32.round(s.side_full() * s.shown()) } }
+
+/// How wide the sidebar is when all of it shows.
+pub fn App.side_full(s: App) -> f32 { if s.narrow() { std.f32.round(std.num.min(300.0, s.w * 0.86)) } else { s.look.side.to_f32() } }
+
+/// Too narrow for the sidebar and a page, or two notes, next to each other.
+pub fn App.narrow(s: App) -> bool { s.w <= 760.0 }
+
+/// Too short for the whole sidebar.
+pub fn App.short(s: App) -> bool { s.h <= 700.0 }
+
+/// How far the sidebar's own room is given to the page, which then has a button to bring it back.
+pub fn App.gone(s: App) -> f32 { if s.narrow() { 1.0 } else { 1.0 - s.shown() } }
+
+/// The window went down to the taskbar, or came back.
+pub fn App.lowered(mut s: App, low: bool) {
+    s.down_low = low
+    // Ready to slide in before the window shows again.
+    if low && !s.away() && !s.narrow() { s.entry = 0.0 }
+    s.rev += 1
+}
+
+/// How far the sidebar still is from its place then. The page is in its own already.
+pub fn App.behind(s: App) -> f32 { if s.entry >= 1.0 || s.narrow() || s.away() { 0.0 } else { std.f32.round(s.side_full() * (1.0 - ease(s.entry, 0.25, 0.1, 0.25, 1.0))) } }
+
+/// The window has another size.
+pub fn App.sized(mut s: App, w: f32, h: f32) {
+    s.w = w
+    s.h = h
+    if !s.narrow() { s.drawer = false }
+    s.dirty = true
+    s.dealt = ""
+    s.rev += 1
+}
+
+pub fn App.room_w(s: App) -> f32 { s.w - s.side_w() }
+
+/// Moves the map on. Answers whether there is something new to draw.
+pub fn App.stir(mut s: App, seconds: f32, sh: ui.Window) -> bool needs { ui.WindowHost } {
+    if !(s.view is .Atlas) { return false }
+    if !s.webbed {
+        s.webbed = true
+        for i in 0..s.web.dots.len() { s.web.dots[i].wide = sh.measure_text(s.web.dots[i].name, 20.0, BODY, "") / 20.0 }
+        // Untangle a little before showing it.
+        for _ in 0..(if s.web.dots.len() > 800 { 20u64 } else { 90u64 }) { s.web.step(1.0) }
+    }
+    if !s.web.alive() && s.web.w == s.room_w() && s.web.h == s.h - TABS { return false }
+    s.web.frame(std.num.min(seconds, 0.1), s.room_w(), s.h - TABS, s.look.colors(), 15.0 * s.unit)
+    true
+}
+
+/// Reads a note again if another program changed it, and shows it where it is open.
+priv fn App.again(mut s: App, i: u64) needs { std.sys.Fs } {
+    if i >= s.vault.notes.len() || !s.vault.reread(i) { return }
+    s.rev += 1
+    let text = s.vault.notes[i].text.clone()
+    if s.view is .Note(_) && i == s.at && s.page.text != text {
+        let at = s.page.caret
+        s.page = Page.of(text)
+        s.page.move_to(at, false)
+        s.dirty = true
+    }
+    if s.beside is .Some(b) && b.at == i { s.beside = .Some(Beside { page: Page.of(text), dirty: true, ..b.clone() }) }
+    s.learn()
+}
+
+pub fn vault_id() -> ui.Id { main_id().child("page").child("sheet").child("vault").child("name") }
+
+/// Opens a note beside the one being written in.
+fn App.set_beside(mut s: App, title: str) {
+    if !(s.view is .Note(_)) { s.visit(.Note(title.clone())); return }
+    // The one on the right is replaced, whichever is being written in.
+    if s.right { s.swap(); s.right = false }
+    if !(s.beside is .Some(old) && old.title == title) { s.fade[OTHER] = 0.0 }
+    let i = s.vault.open(title)
+    s.beside = .Some(Beside { title: s.vault.notes[i].title.clone(), page: Page.of(s.vault.notes[i].text), at: i, links: s.vault.notes[i].links.clone(), mentions: s.vault.backlinks(title), before: if is_day(title) { s.vault.on_this_day(title) } else { [] }, that: if is_day(title) { s.vault.from_day(title) } else { [] } })
+    s.right = false
+    s.go.push(Goal { which: OTHER, to: 0.0, glide: false })
+}
+
+/// Goes forward or back by a month, a year or a dozen years.
+fn App.turn(mut s: App, way: i32) {
+    let far: u64 = match s.span { 0 => 1, 1 => 12, _ => 144 }
+    let d = s.month
+    for _ in 0..far { d = first_of(std.time.add_days(d, if way < 0 { -1 } else { 31 })) }
+    if d.year < 1 || d.year > 9990 { return }
+    if s.span == 0 { s.flow_to(d) } else { s.month = d }
+}
+
+fn App.flow_to(mut s: App, month: std.time.Date) {
+    if same_day(month, s.month) { return }
+    s.flow_way = if std.time.days_from_civil(month) < std.time.days_from_civil(s.month) { -1.0 } else { 1.0 }
+    s.was_month = s.month
+    s.month = month
+    s.flow = 0.0
+}
+
+/// The tabs that fit: the first of them, how many, and how wide each is. The rest are reached with Ctrl+Tab.
+pub struct Lane { from: u64, n: u64, wide: f32 }
+
+fn App.lane(s: App) -> Lane {
+    let room = s.room_w() - 14.0 - 38.0 * s.gone() - 158.0 - 80.0
+    let all = s.tabs.len()
+    let wide = clamp(room / all.to_f32() - 4.0, 84.0, 180.0)
+    let fit = std.num.max(1, std.num.max(0.0, (room + 4.0) / (wide + 4.0)).to_u64())
+    if all <= fit { return Lane { from: 0, n: all, wide } }
+    Lane { from: if s.tab < fit { 0 } else { s.tab + 1 - fit }, n: fit, wide }
+}
+
+/// How far along the bar a tab is that was dragged `dx`. It never leaves the bar.
+fn Lane.at(l: Lane, i: u64, dx: f32) -> f32 {
+    let step = l.wide + 4.0
+    clamp((i - l.from).to_f32() * step + dx, 0.0, (l.n - 1).to_f32() * step)
+}
+
+/// Where that tab goes when let go of. Half of another has to be passed to change places with it.
+fn Lane.lands(l: Lane, i: u64, dx: f32) -> u64 {
+    if i < l.from || i >= l.from + l.n { return i }
+    let x = l.at(i, dx)
+    let to = l.from
+    for j in l.from..l.from + l.n {
+        let middle = l.at(j, 0.0) + l.wide / 2.0
+        if j < i && middle < x || j > i && middle < x + l.wide { to += 1 }
+    }
+    to
+}
+
+fn App.tab_id(s: App, i: u64) -> ui.Id { main_id().child("tabs").child("lane").child("t${s.tabs[i].id}").child("x").child("tab") }
+
+/// Lets go of what was dragged: into a folder, or to another place among the tabs.
+priv fn App.drop(mut s: App) {
+    let c = match s.carry { .Some(c) => c.clone(), .None => return }
+    s.carry = .None
+    if !c.moved { return }
+    if c.half && c.what is .Note(title) {
+        // The note already being written in makes way for another that is open, if there is one.
+        if c.tab is .Some(from) && from == s.tab {
+            for i in 0..s.tabs.len() { if i != from && s.tabs[i].view is .Note(_) { s.switch(i); break } }
+        }
+        s.set_beside(title)
+        return
+    }
+    let into = match c.into { .Some(x) => x.clone(), .None => return }
+    if c.lane && c.tab is .Some(from) {
+        let to = std.num.parse_u64(into) catch { _ => return }
+        if to == from || to >= s.tabs.len() || from >= s.tabs.len() { return }
+        s.stash()
+        let it = s.tabs.try_remove(from) ?? { return }
+        s.tabs.insert(to, move it) catch { _ => return }
+        if s.tab == from { s.tab = to } else if from < s.tab && to >= s.tab { s.tab -= 1 } else if from > s.tab && to <= s.tab { s.tab += 1 }
+        return
+    }
+    s.jobs.push(.Move { what: c.what.clone(), into })
+}
+
+fn is_photo(kind: str) -> bool { kind == "png" || kind == "jpg" || kind == "jpeg" || kind == "gif" || kind == "webp" }
+
+/// Copies a photo into the vault and puts it in the note.
+priv fn App.add_photo(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not read ${leaf(path.replace("\\", "/"))}." } }
+    s.put_photo(leaf_end(path), data)?
+}
+
+fn App.put_photo(mut s: App, kind: str, data: Vec<u8>) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if !(s.view is .Note(_)) { return }
+    let base = stamp(s.wall + s.zone * 1000000000).replace(" ", "-")
+    let n: u64 = 1
+    let name = "$base.$kind"
+    try {
+        let into = s.vault.photos_in()
+        std.sys.Fs.make_dir_all(into)?
+        while std.sys.Fs.exists("$into/$name")? { n += 1; name = "$base-$n.$kind" }
+        std.sys.Fs.write("$into/$name", data)?
+    } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not save the photo." } }
+    let up = if s.lone { "" } else { "../" }
+    let folder = s.vault.notes[s.at].folder
+    if folder.len() > 0 { for _ in folder.split("/") { up.push("../") } }
+    let end = s.page.line_end(s.page.caret)
+    let blank = s.page.text[s.page.line_start(end)..end].trim().len() == 0
+    s.page.move_to(end, false)
+    s.page.insert("${if blank { "" } else { "\n" }}![](${up}photos/$name)\n")
+    s.wrote()
+}
+
+/// Reads the photos the page asked for and hands them to the graphics card.
+pub fn App.develop(mut s: App, mut sh: ui.Window) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    if s.wanted.len() == 0 { return false }
+    let name = s.wanted.try_remove(0) ?? { return false }
+    let got = Photo { id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+    {
+        try {
+            let data = std.sys.Fs.read("${s.vault.photos_in()}/$name")?
+            let pic = image.decode(data.view_of(), image.Caps {})?
+            let k = std.num.min(1.0, 1600.0 / std.num.max(pic.w, pic.h).to_f32())
+            if k < 1.0 { pic = image.resize(pic, (pic.w.to_f32() * k).to_u32(), (pic.h.to_f32() * k).to_u32())? }
+            let id = sh.upload_image(pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
+            if !id.is_none() { got = Photo { id, w: pic.w.to_f32(), h: pic.h.to_f32() } }
+        } catch { _ => {} }
+    }
+    s.photos.insert(name, got)
+    s.dirty = true
+    if s.beside is .Some(b) { s.beside = .Some(Beside { dirty: true, ..b.clone() }) }
+    true
+}
+
+/// How tall the handle of a scroll bar is.
+fn bar_h(r: Roll) -> f32 { if r.high <= 0.0 { 0.0 } else { std.num.max(28.0, r.high * r.high / (r.high + r.most)) } }
+
+/// Moves what should scroll, and takes in where everything is. Answers whether that changed.
+pub fn App.roll(mut s: App, mut w: ui.Scene<Msg>) -> bool {
+    let news = s.go.len() > 0
+    for g in s.go { let _ = w.eph.scroll_go(s.roll_id(g.which), g.to, g.glide, w.now_ns) }
+    s.go.clear()
+    for which in [PAGE, OTHER, LIST] {
+        let id = s.roll_id(which)
+        let r = Roll { at: w.eph.scroll_at(id, w.now_ns).x, to: w.eph.scroll_of(id) }
+        if w.scroll_range_of(id) is .Some(x) { r = Roll { most: x.most, high: x.height, ..r } } else if w.rect_of(id) is .Some(b) { r = Roll { high: b.h, ..r } }
+        if r != s.rolls[which] { s.rolls[which] = r; news = true }
+        let top = w.rect_of(id)
+        if which == LIST { if top is .Some(a) && a.y != s.list_y { s.list_y = a.y; news = true }; continue }
+        let words = w.rect_of(id.child("page"))
+        if top is .Some(a) && words is .Some(b) { s.page_y[which] = b.y - a.y + r.at }
+    }
+    news
+}
+
+/// Whether the caret shows right now.
+pub fn App.blink(mut s: App) -> bool {
+    let lit = s.now < s.pressed_at || (s.now - s.pressed_at) / 575000000 % 2 == 0
+    if lit == s.lit || !(s.view is .Note(_) || s.boxed) { return false }
+    s.lit = lit
+    true
+}
+
+/// When something changed, the way people say it.
+fn App.ago(s: App, when: i64) -> str {
+    let minutes = (s.wall - when) / 60000000000
+    let day = std.time.civil_from_days((when / 1000000000 + s.zone) / 86400)
+    let n = std.time.days_from_civil(date_of(s.today) ?? day) - std.time.days_from_civil(day)
+    if minutes < 2 { "Just now" } else if minutes < 60 { "$minutes minutes ago" } else if n <= 0 { "Today" } else if n == 1 { "Yesterday" } else if n < 7 { "$n days ago" } else { brief(day_name(day)) }
+}
+
+/// Works out what All notes, a folder or a search shows, if something about it changed.
+fn App.deal(mut s: App, sh: ui.Window) needs { ui.WindowHost } {
+    let want = s.find.value.trim()
+    if want.len() == 0 && !(s.view is .Browse | .Folder(_)) { s.dealt = ""; return }
+    let wide = s.room_w()
+    let name = "${s.rev} $wide ${s.unit} $want"
+    if name == s.dealt { return }
+    s.dealt = name
+    s.cards = []
+    s.days = []
+    s.found = []
+    if want.len() > 0 {
+        let (all, total) = s.vault.search(want, 60)
+        s.total = total
+        let across = s.words_w(wide)
+        s.cut_hits(mut all, across, sh)
+        s.found = move all
+        return
+    }
+    let names: Vec<(str, u64)> = []
+    if s.view is .Folder(path) { for i in s.vault.notes_in(path) { names.push((s.vault.notes[i].title.clone(), 0)) } } else {
+        let part = s.filter.value.trim().lower()
+        if s.kind == 4 {
+            for n in s.vault.notes {
+                if n.day && !n.gone && n.text.trim().len() > 0 && (part.len() == 0 || heading(n.title).lower().contains(part) || n.text.lower().contains(part)) { s.days.push(Hit { title: n.title.clone(), line: start_of(n.text.trim(), 400) }) }
+            }
+            s.days.sort_by({ a, b => b.title.cmp(a.title) })
+            s.total = s.days.len()
+            s.days.truncate(400)
+            let days = s.days.clone()
+            let across = s.wide_w()
+            s.cut_hits(mut days, across, sh)
+            s.days = move days
+            return
+        }
+        let all = s.vault.topics()
+        all.retain({ x => match s.kind { 1 => kind_of(x.title) is .Page, 2 => kind_of(x.title) is .Person, 3 => kind_of(x.title) is .Tag, _ => true } })
+        if part.len() > 0 { all.retain({ x => x.title.lower().contains(part) || (s.vault.find(x.title) is .Some(i) && s.vault.notes[i].folder.lower().contains(part)) }) }
+        if s.order == 0 { all.sort_by({ a, b => b.changed.cmp(a.changed) }) }
+        if s.order == 1 { all.sort_by({ a, b => key(a.title.trim_matches("@#")).cmp(key(b.title.trim_matches("@#"))) }) }
+        s.total = all.len()
+        all.truncate(300)
+        for x in all { names.push((x.title.clone(), x.count)) }
+    }
+    let (_, each) = columns(s.wide_w(), 270.0 * s.unit, 12.0 * s.unit)
+    for (title, count) in names {
+        let foot = ""
+        let start = ""
+        if s.vault.find(title) is .Some(i) {
+            let n = s.vault.notes[i]
+            for l in n.text.lines() {
+                let p = plain(l)
+                if p.len() == 0 { continue }
+                if start.len() > 0 { start.push("  ") }
+                start.push(p)
+                if start.len() > 150 { break }
+            }
+            start = start_of(start.replace("[[", "").replace("]]", ""), 150)
+            if n.folder.len() > 0 { foot.push("${n.folder.replace("/", " / ")}  \u{b7}  ") }
+            if n.changed > 0 { foot.push(s.ago(n.changed)) }
+        }
+        if count > 0 { if foot.len() > 0 { foot.push("  \u{b7}  ") }; foot.push(if count == 1 { "1 mention" } else { "$count mentions" }) }
+        let lines: u64 = if start.len() == 0 { 0 } else if sh.measure_text(start, 15.0 * s.unit, BODY, "") <= each - 36.0 * s.unit { 1 } else { 2 }
+        s.cards.push(Card { title: title.clone(), start, foot, lines })
+    }
+}
+
+/// How many columns at least `least` wide fit, and how wide each then is.
+fn columns(wide: f32, least: f32, gap: f32) -> (u64, f32) {
+    let n = std.num.max(1.0, std.f32.floor((wide + gap) / (std.num.min(least, wide) + gap)))
+    (n.to_u64(), (wide - (n - 1.0) * gap) / n)
+}
+
+/// How wide what is on a wide page is.
+pub fn App.wide_w(s: App) -> f32 { std.f32.round(std.num.max(120.0, std.num.min(s.room_w(), 1120.0 * s.unit) - gutter(s.room_w()) * 2.0)) }

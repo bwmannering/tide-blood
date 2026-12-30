@@ -1,0 +1,303 @@
+/// Colors for code. The same rules as code.js in the Rust app, so both look alike.
+namespace tide
+
+/// What is written after the three marks, the name shown, and other ways to write it.
+pub const LANGS: [(str, str, str); 23] = [
+    ("javascript", "JavaScript", "js jsx mjs node"),
+    ("python", "Python", "py"),
+    ("html", "HTML", "htm xml svg vue"),
+    ("css", "CSS", "scss less"),
+    ("typescript", "TypeScript", "ts tsx"),
+    ("java", "Java", ""),
+    ("c", "C", "h"),
+    ("cpp", "C++", "c++ cc hpp"),
+    ("csharp", "C#", "cs c#"),
+    ("sql", "SQL", "mysql postgres sqlite"),
+    ("bash", "Shell", "sh shell zsh console terminal"),
+    ("powershell", "PowerShell", "ps1 ps pwsh"),
+    ("json", "JSON", "jsonc"),
+    ("yaml", "YAML", "yml"),
+    ("toml", "TOML", "ini"),
+    ("rust", "Rust", "rs"),
+    ("go", "Go", "golang"),
+    ("php", "PHP", ""),
+    ("ruby", "Ruby", "rb"),
+    ("swift", "Swift", ""),
+    ("kotlin", "Kotlin", "kt"),
+    ("blood", "Blood", ""),
+    ("text", "Plain text", "txt plain"),
+]
+
+/// A language by its place in the list from 1. No name but code all the same is GUESS, and what stays plain is 0.
+const GUESS: u8 = 100
+
+const C_WORDS: str = " abstract as auto base bool boolean break byte case catch char class const constexpr continue default defer delete do double echo else enum explicit export extends extension extern false final finally float for foreach fun func function global goto guard if implements import in include inline instanceof int interface internal is let long mutable namespace new nil null nullptr operator override package private protected protocol public readonly record ref require return sealed self short signed sizeof static string struct super switch template this throw throws trait true try typedef typename union unsigned use using val var virtual void volatile when where while yield "
+const JS_WORDS: str = " const let var function return if else for while do switch case break continue new class extends super this import export from default async await try catch finally throw typeof instanceof in of delete void yield static null undefined true false "
+
+/// The words of a language, with a space around each.
+priv fn words_of(id: str, guess: bool) -> (str, str) {
+    if guess { return (C_WORDS, " def fn elif None True False async await from with not and or pass lambda mut impl pub match typeof of except raise undefined ") }
+    match id {
+        "javascript" => (JS_WORDS, "")
+        "typescript" => (JS_WORDS, " interface type enum implements private public protected readonly as any string number boolean unknown never namespace declare keyof ")
+        "java" | "c" | "cpp" | "csharp" | "php" | "swift" | "kotlin" => (C_WORDS, "")
+        "python" => (" def class return if elif else for while in not and or is import from as with try except finally raise lambda pass break continue global nonlocal yield async await None True False self match case del assert ", "")
+        "rust" => (" fn let mut pub struct enum impl trait use mod crate self Self super match if else for while loop in return break continue move ref where as const static type unsafe async await dyn true false extern ", "")
+        "go" => (" func package import var const type struct interface map chan go defer select switch case default return if else for range break continue fallthrough nil true false string int error bool ", "")
+        "ruby" => (" def end class module if elsif else unless while until do for in return yield begin rescue ensure require include nil true false self and or not then case when ", "")
+        "sql" => (" select from where insert into values update set delete create table drop alter add join left right inner outer full on as and or not null is in like between group by order having limit offset distinct union all primary key foreign references default index view case when then else end exists asc desc ", "")
+        "bash" => (" if then else elif fi for in do done while until case esac function return exit export local echo cd sudo set source true false ", "")
+        "powershell" => (" function param if else elseif foreach for while do switch return try catch finally throw begin process end in ", "")
+        "json" => (" true false null ", "")
+        "yaml" => (" true false null yes no ", "")
+        "toml" => (" true false ", "")
+        "blood" => (" fn let const pub priv struct enum match if else for while loop in return break continue needs provide move mut namespace import test assert true false catch ", "")
+        _ => ("", "")
+    }
+}
+
+/// The language something written after the marks means, from 1, or 0 where it isn't known.
+pub fn lang_of(info: str) -> u8 {
+    let t = info.trim()
+    let n: u64 = 0
+    while n < t.len() && t.byte(n) > 32 && t.byte(n) != ',' && t.byte(n) != '{' { n += 1 }
+    let want = t[0..n].lower()
+    if n == 0 { return 0 }
+    for i in 0..LANGS.len {
+        if LANGS[i].0 == want { return i.to_u8() + 1 }
+        for other in LANGS[i].2.split(" ") { if other == want { return i.to_u8() + 1 } }
+    }
+    0
+}
+
+pub fn lang_name(info: str) -> str {
+    let l = lang_of(info)
+    if l > 0 { LANGS[l.to_u64() - 1].1.clone() } else if info.trim().len() > 0 { info.trim() } else { "Code" }
+}
+
+/// What comes after the marks that start a block.
+pub fn info_of(line: str) -> str {
+    let t = line.trim_start()
+    let n: u64 = 0
+    while n < t.len() && t.byte(n) == '`' { n += 1 }
+    t[n..t.len()].clone()
+}
+
+/// Whether a line is the marks around a block of code. What starts one may name a language, and what ends it is nothing but marks.
+pub fn is_fence(line: str, inside: bool) -> bool {
+    let t = line.trim()
+    if !t.starts_with("```") { return false }
+    if inside { t.trim_matches("`").len() == 0 } else { !t[3..t.len()].contains("`") }
+}
+
+/// Whether a line looks like code at all, and not a poem or a recipe.
+pub fn codey(line: str) -> bool {
+    let t = line.trim()
+    if t.ends_with(";") || t.ends_with("{") || t.ends_with("}") || t.ends_with("):") || t.ends_with("=>") { return true }
+    for w in ["import ", "def ", "const ", "let ", "var ", "function ", "fn ", "#include "] {
+        if t.starts_with(w) && t.len() > w.len() && t.byte(w.len()) > 32 { return w == "import " || t.contains("=") || t.contains("(") || t.contains("<") }
+    }
+    false
+}
+
+/// What a line's colors depend on: the language, and what the line before left open.
+@derive(Copy, Eq)
+pub struct Hue { lang: u8 = 0, open: u8 = 0 }
+
+@derive(Copy)
+struct Rules { lang: u8, slash: bool, block: bool, hash: bool, at: bool, dollar: bool, triple: bool, ticks: bool, css: bool, guess: bool, json: bool, yaml: bool, toml: bool, sql: bool, rust: bool, python: bool, shell: bool, c: bool }
+
+priv fn one_of(id: str, all: str) -> bool { id.len() > 0 && " $all ".contains(" $id ") }
+
+priv fn id_of(lang: u8) -> str { if lang == 0 || lang == GUESS { "" } else { LANGS[lang.to_u64() - 1].0.clone() } }
+
+priv fn rules_of(lang: u8) -> Rules {
+    let id = id_of(lang)
+    let guess = lang == GUESS
+    let slash = guess || one_of(id, "javascript typescript java c cpp csharp php rust go swift kotlin json blood")
+    Rules { lang, slash, block: slash || id == "css" || id == "sql", hash: one_of(id, "python ruby bash powershell yaml toml php"), at: one_of(id, "python java kotlin swift css typescript csharp blood"), dollar: one_of(id, "bash powershell php"),
+        triple: one_of(id, "python java kotlin swift"), ticks: guess || one_of(id, "javascript typescript go"), css: id == "css", guess, json: id == "json", yaml: id == "yaml", toml: id == "toml", sql: id == "sql", rust: id == "rust", python: id == "python", shell: id == "powershell", c: one_of(id, "c cpp csharp") }
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn word_starts(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 128 }
+priv fn in_word(c: u8) -> bool { word_starts(c) || is_digit(c) }
+
+const WORD: u8 = 6
+const QUOTED: u8 = 1
+const NUMBER: u8 = 3
+const NAME: u8 = 2
+const COMMENT: u8 = 5
+
+@derive(Copy, Eq)
+pub struct Dab { a: u64, b: u64, color: u8 }
+
+/// Cuts a line into what has a color of its own, and tells what it leaves open:
+/// 1 a comment, 2 an HTML comment, 3 a tag, 4 """, 5 `, 6 ''', 7 a script, 8 a style, 9 and 10 the tags those start with. 16 times what is open inside a script goes on top.
+pub fn dabs(line: str, ink: Hue) -> (Vec<Dab>, u8) {
+    let out: Vec<Dab> = []
+    if ink.lang == 0 { return (out, 0) }
+    let id = id_of(ink.lang)
+    if id == "text" { return (out, 0) }
+    let open = if id == "html" { markup(line, ink.open, mut out) } else { plainly(line, 0, line.len(), ink.lang, ink.open, mut out) }
+    (out, open)
+}
+
+priv fn shade_in(mut out: Vec<Dab>, a: u64, b: u64, color: u8) { if b > a { out.push(Dab { a, b, color }) } }
+
+/// Where a mark ends, or 0 if it isn't there.
+priv fn beyond(s: str, mark: str, from: u64, end: u64) -> u64 {
+    if from >= end { return 0 }
+    match s.find_sub_in(from, end, mark) { .Some(at) => at + mark.len(), .None => 0 }
+}
+
+priv fn plainly(s: str, start: u64, end: u64, lang: u8, open: u8, mut out: Vec<Dab>) -> u8 {
+    let r = rules_of(lang)
+    let i = start
+    if open > 0 {
+        let to = beyond(s, match open { 1 => "*/", 4 => "\"\"\"", 5 => "`", _ => "'''" }, i, end)
+        let color = if open == 1 { COMMENT } else { QUOTED }
+        if to == 0 { shade_in(mut out, i, end, color); return open }
+        shade_in(mut out, i, to, color)
+        i = to
+    }
+    let words = words_of(id_of(lang), r.guess)
+    let lead = i
+    while lead < end && (s.byte(lead) == 32 || s.byte(lead) == 9 || r.yaml && s.byte(lead) == '-' && lead + 1 < end && s.byte(lead + 1) == 32) { lead += 1 }
+    if r.toml && lead < end && s.byte(lead) == '[' { shade_in(mut out, lead, end, WORD); return 0 }
+    if r.css || r.yaml || r.toml {
+        let b = lead
+        while b < end && (in_word(s.byte(b)) || s.byte(b) == '-' || s.byte(b) == '.' && !r.css) { b += 1 }
+        let c = b
+        while r.toml && c < end && s.byte(c) == 32 { c += 1 }
+        if b > lead && c < end && s.byte(c) == (if r.toml { '=' } else { ':' }) {
+            let rest = s[b..end].trim_end()
+            if !(r.css && (rest.ends_with("{") || rest.ends_with(","))) && !(r.yaml && c + 1 < end && s.byte(c + 1) != 32) { shade_in(mut out, lead, b, NAME); i = b }
+        }
+    }
+    while i < end {
+        let c = s.byte(i)
+        let next: u8 = if i + 1 < end { s.byte(i + 1) } else { 0 }
+        let back: u8 = if i > start { s.byte(i - 1) } else { 32 }
+        if c == '/' && next == '*' && r.block {
+            let to = beyond(s, "*/", i + 2, end)
+            if to == 0 { shade_in(mut out, i, end, COMMENT); return 1 }
+            shade_in(mut out, i, to, COMMENT)
+            i = to
+            continue
+        }
+        if c == '/' && next == '/' && r.slash && back != ':' { shade_in(mut out, i, end, COMMENT); return 0 }
+        if c == '#' && (back == 32 || back == 9) && (r.hash || r.guess && (next == 32 || next == 0)) { shade_in(mut out, i, end, COMMENT); return 0 }
+        if c == '-' && next == '-' && r.sql { shade_in(mut out, i, end, COMMENT); return 0 }
+        if c == '"' || c == 39 || c == '`' && r.ticks {
+            if c != '`' && r.triple && next == c && i + 2 < end && s.byte(i + 2) == c {
+                let to = beyond(s, if c == '"' { "\"\"\"" } else { "'''" }, i + 3, end)
+                if to == 0 { shade_in(mut out, i, end, QUOTED); return if c == '"' { 4 } else { 6 } }
+                shade_in(mut out, i, to, QUOTED)
+                i = to
+                continue
+            }
+            let b = i + 1
+            while b < end && s.byte(b) != c { b += if s.byte(b) == '\\' && !r.shell && !r.sql { 2 } else { 1 } }
+            if b >= end { if c == '`' { shade_in(mut out, i, end, QUOTED); return 5 }; i += 1; continue }
+            // In Rust one quote starts a lifetime as often as a letter, and in plain words it is in don't.
+            if c == 39 && (r.rust && b > i + 2 && next != '\\' || in_word(back)) { i += 1; continue }
+            b += 1
+            let n = b
+            while r.json && n < end && s.byte(n) == 32 { n += 1 }
+            shade_in(mut out, i, b, if r.json && n < end && s.byte(n) == ':' { NAME } else { QUOTED })
+            i = b
+            continue
+        }
+        if is_digit(c) || c == '#' && r.css && in_word(next) && s[start..i].contains(":") {
+            let b = i + 1
+            while b < end && (in_word(s.byte(b)) || s.byte(b) == '.' && b + 1 < end && is_digit(s.byte(b + 1)) || s.byte(b) == '%' && r.css) { b += 1 }
+            shade_in(mut out, i, b, NUMBER)
+            i = b
+            continue
+        }
+        if word_starts(next) && (c == '#' && i == lead && r.c || c == '@' && r.at || c == 36 && r.dollar) {
+            let b = i + 1
+            while b < end && (in_word(s.byte(b)) || r.css && s.byte(b) == '-') { b += 1 }
+            shade_in(mut out, i, b, if c == 36 { NUMBER } else { WORD })
+            i = b
+            continue
+        }
+        if word_starts(c) {
+            let b = i + 1
+            while b < end && (in_word(s.byte(b)) || r.css && s.byte(b) == '-') { b += 1 }
+            let w = s[i..b].clone()
+            // f"..." and the like in Python.
+            if r.python && b < end && (s.byte(b) == '"' || s.byte(b) == 39) && (w.len() == 1 || w.len() == 2) && w.lower().trim_matches("f").trim_matches("r").trim_matches("b").trim_matches("u").trim_matches("f").len() == 0 {
+                shade_in(mut out, i, b, QUOTED)
+                let q = s.byte(b)
+                i = b
+                if !(b + 2 < end && s.byte(b + 1) == q && s.byte(b + 2) == q) {
+                    let to = beyond(s, if q == '"' { "\"" } else { "'" }, b + 1, end)
+                    if to > 0 { shade_in(mut out, b, to, QUOTED); i = to }
+                }
+                continue
+            }
+            let look = if r.sql { " ${w.lower()} " } else { " $w " }
+            if back != '.' && !r.css && (words.0.contains(look) || words.1.contains(look)) { shade_in(mut out, i, b, WORD) } else if b < end && s.byte(b) == '(' { shade_in(mut out, i, b, NAME) }
+            i = b
+            continue
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn markup(s: str, open: u8, mut out: Vec<Dab>) -> u8 {
+    let end = s.len()
+    let i: u64 = 0
+    let inner = open / 16
+    let state = open % 16
+    while i < end || state == 7 || state == 8 {
+        if state == 2 {
+            let to = beyond(s, "-->", i, end)
+            if to == 0 { shade_in(mut out, i, end, COMMENT); return 2 }
+            shade_in(mut out, i, to, COMMENT)
+            i = to
+            state = 0
+        } else if state == 7 || state == 8 {
+            let mark = if state == 7 { "</script" } else { "</style" }
+            let shut = beyond(s, mark, i, end)
+            let to = if shut == 0 { end } else { shut - mark.len() }
+            inner = plainly(s, i, to, lang_of(if state == 7 { "javascript" } else { "css" }), inner, mut out)
+            if shut == 0 { return state + 16 * inner }
+            i = to
+            state = 0
+            inner = 0
+        } else if state > 0 {
+            // In a tag: names, and what they are set to.
+            let c = s.byte(i)
+            if c == '>' {
+                state = if state == 9 { 7 } else if state == 10 { 8 } else { 0 }
+                i += 1
+                if i >= end { return state }
+            } else if c == '"' || c == 39 {
+                let to = beyond(s, if c == '"' { "\"" } else { "'" }, i + 1, end)
+                if to == 0 { to = end }
+                shade_in(mut out, i, to, QUOTED)
+                i = to
+            } else if in_word(c) {
+                let b = i + 1
+                while b < end && (in_word(s.byte(b)) || s.byte(b) == '-' || s.byte(b) == ':') { b += 1 }
+                shade_in(mut out, i, b, NAME)
+                i = b
+            } else { i += 1 }
+        } else if s[i..end].starts_with("<!--") { state = 2 } else if s.byte(i) == '<' {
+            let a = i + 1
+            if a < end && (s.byte(a) == '/' || s.byte(a) == '!' || s.byte(a) == '?') { a += 1 }
+            let b = a
+            while b < end && (in_word(s.byte(b)) || s.byte(b) == '-' || s.byte(b) == ':') { b += 1 }
+            if b == a { i += 1; continue }
+            shade_in(mut out, a, b, WORD)
+            let name = if a == i + 1 { s[a..b].lower() } else { "" }
+            state = if name == "script" { 9 } else if name == "style" { 10 } else { 3 }
+            i = b
+        } else { i += 1; while i < end && !s.is_char_boundary(i) { i += 1 } }
+    }
+    state
+}

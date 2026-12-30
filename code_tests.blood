@@ -1,0 +1,49 @@
+namespace tide
+
+/// Made by the Rust app's code.js, line by line.
+const CODES: [(str, str, str); 19] = [
+    ("javascript", "import { a } from \"x\";\n/* two\nlines */ const n = 0xff + 1.5; // done\nconst t = `hi $${n}\nmore`; go(n.default, 'it\\'s');\nconst u = \"http://a.b\"; let é = null;", "kkkkkk.......kkkk.sss.\ncccccc\ncccccccc.kkkkk.....nnnn...nnn..ccccccc\nkkkkk.....ssssssss\nsssss..ff............sssssss..\nkkkkk.....ssssssssssss..kkk......kkkk."),
+    ("python", "from os import path\n@cache\ndef hi(name, n=3):\n    \"\"\"Says\n    hi.\"\"\"\n    return f\"hey {name}\" + r'a' # it's fine\nprint(\"a#b\", None)", "kkkk....kkkkkk.....\nkkkkkk\nkkk.ff.........n..\n....sssssss\nssssssssss\n....kkkkkk.sssssssssssss...ssss.ccccccccccc\nfffff.sssss..kkkk."),
+    ("html", "<!doctype html>\n<!-- a\nb --><div class=\"x\" hidden>don't & <b>1</b></div>\n<script>\nconst a = 1; /* x\ny */ go()</script>\n<style>\np { color: #fff; }\n</style><a\n  href=\"#\">q</a>", "..kkkkkkk.ffff.\ncccccc\nccccc.kkk.fffff.sss.ffffff..........k....k...kkk.\n.kkkkkk.\nkkkkk.....n..cccc\ncccc.ff....kkkkkk.\n.kkkkk.\n...........nnnn...\n..kkkkk..k\n..ffff.sss....k."),
+    ("css", "@media (min-width: 600px) {\n  .top-bar, a:hover {\n    color: #a1b2c3; /* c */\n    margin: 0 auto 1.5em;\n    width: calc(100% - 4px);\n  }\n}\n#main { x: y }", "kkkkkk.............nnnnn...\n.....................\n....fffff..nnnnnnn..ccccccc\n....ffffff..n......nnnnn.\n....fffff..ffff.nnnn...nnn..\n...\n.\n.............."),
+    ("json", "{\n  \"name\": \"tide\", \"n\": [1, -2.5e3, true, null]\n}", ".\n..ffffff..ssssss..fff...n...nnnnn..kkkk..kkkk.\n."),
+    ("yaml", "name: Tide # app\n- on: yes\nurl: http://x.y\nlist:\n  - \"a\"", "ffff.......ccccc\n..ff..kkk\nfff............\nffff.\n....sss"),
+    ("toml", "[package]\nname = \"tide\" # n\nversion = 1.2", "kkkkkkkkk\nffff...ssssss.ccc\nfffffff...nnn"),
+    ("rust", "fn main<'a>(x: &'a str) -> char {\n    let c = 'x'; println!(\"{c}\"); '\\n' // e\n}", "kk...............................\n....kkk.....sss...........sssss...ssss.cccc\n."),
+    ("sql", "SELECT name, count(*) FROM notes WHERE id = 'a' -- all\norder by name;", "kkkkkk.......fffff....kkkk.......kkkkk......sss.cccccc\nkkkkk.kk......"),
+    ("bash", "# list\nfor f in *.txt; do echo \"$$f\" $$HOME; done\ncurl http://x.y/#z", "cccccc\nkkk...kk........kk.kkkk.ssss.nnnnn..kkkk\n.................."),
+    ("powershell", "function Go($$a) { return \"C:\\a\\\" + $$a } # x", "kkkkkkkk.ff.nn....kkkkkk.sssssss...nn...ccc"),
+    ("c", "#include <stdio.h>\nint main(void) { printf(\"%d\\n\", 42); return 0; }", "kkkkkkkk..........\nkkk.ffff.kkkk....ffffff.ssssss..nn...kkkkkk.n..."),
+    ("go", "func main() { s := `raw\nx` ; fmt.Println(s) }", "kkkk.ffff..........ssss\nss.......fffffff....."),
+    ("php", "<?php $$a = 1; # one\necho strlen($$a); // two", "......nn...n..ccccc\nkkkk.ffffff.nn...cccccc"),
+    ("ruby", "def hi(n)\n  puts 'it' unless n.nil?\nend", "kkk.ff...\n.......ssss.kkkkkk.......\nkkk"),
+    ("java", "@Override\npublic String x() { return \"\"\"\n a\"\"\" + 1L; }", "kkkkkkkkk\nkkkkkk........f.....kkkkkk.sss\nsssss...nn..."),
+    ("blood", "pub fn hi(s: str) -> u8 { let a: u64 = 0; \"$$s\" } /// x", "kkk.kk.ff.................kkk..........n..ssss...ccccc"),
+    ("", "function a(b) { return 'x'; } // y\n# note\n#tag\nit's don't", "kkkkkkkk.f......kkkkkk.sss....cccc\ncccccc\n....\n.........."),
+    ("text", "for (;;) { }", "............"),
+]
+
+test "code gets the same colors as in the Rust app" {
+    for (name, text, want) in CODES {
+        let open: u8 = 0
+        let looks: Vec<str> = []
+        for line in text.split("\n") {
+            let (all, next) = dabs(line, Hue { lang: if name.len() == 0 { GUESS } else { lang_of(name) }, open })
+            let out = ""
+            let at: u64 = 0
+            for d in all {
+                assert d.a >= at && d.b <= line.len()
+                out.push(".".repeat(d.a - at))
+                out.push((match d.color { 6 => "k", 1 => "s", 3 => "n", 2 => "f", _ => "c" }).repeat(d.b - d.a))
+                at = d.b
+            }
+            out.push(".".repeat(line.len() - at))
+            looks.push(out)
+            open = next
+        }
+        let got = std.text.join(looks, "\n")
+        assert got == want
+    }
+    assert !codey("2 cups flour") && codey("import os") && !codey("let it be") && codey("a = 1;")
+    assert lang_name("C++") == "C++" && lang_name("js {1}") == "JavaScript" && lang_name("") == "Code" && lang_name("zig") == "zig"
+}

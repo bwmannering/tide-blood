@@ -1,0 +1,853 @@
+/// Notes as plain Markdown files: `days/2026-12-29.md` and `pages/**/Name.md`, the same as Tide's.
+/// Also the folders, bookmarks, trash and earlier versions kept beside them.
+namespace tide
+
+/// Something that did not work, in words for whoever is writing.
+pub struct Trouble { why: str }
+
+pub struct Note {
+    title: str
+    path: str
+    text: str
+    /// What the file held when it was last read or written, to notice other programs' changes.
+    known: str
+    day: bool
+    /// The folder inside `pages`, like `School/Biology`. Empty at the top.
+    folder: str = ""
+    /// Everything it links to, by name.
+    links: Vec<str> = []
+    /// When it last changed, in nanoseconds since 1970.
+    changed: i64 = 0
+    /// When the file on disk last changed, as far as is known here.
+    disk: i64 = 0
+    /// The day it was made, like `2026-12-29`. Not known for days, or until there is a file.
+    made: str = ""
+    /// Whether there is a file yet.
+    real: bool = true
+    /// Deleted. Its place stays, so the places of the others do not change.
+    gone: bool = false
+    /// When an earlier version was last put away.
+    kept: i64 = 0
+}
+
+/// `rows` is where it goes on to another row when it is `wide` across, worked out before drawing.
+pub struct Hit { title: str, line: str, shown: str = "", rows: Vec<Bit> = [], wide: f32 = 0.0 }
+
+/// One row of a longer text: its letters, and the line of the text they are in.
+@derive(Copy)
+pub struct Bit { a: u64, b: u64, from: u64, end: u64 }
+
+pub struct Topic { title: str, count: u64, changed: i64 }
+
+pub struct Vault {
+    dir: str
+    notes: Vec<Note> = []
+    /// Every folder, even an empty one, by name.
+    folders: Vec<str> = []
+    pins: Vec<str> = []
+    /// Where each note is in `notes`, by its name in small letters.
+    place: Map<str, u64>
+    /// How many notes were made on each day.
+    made_on: Map<str, u64>
+    /// Files left out, and why.
+    bad: Vec<str> = []
+    /// How the file is written, if this holds a single one from anywhere, and the folder that is in.
+    way: Way = Way {}
+    home: str = ""
+}
+
+/// How a file from anywhere is written: with the mark some programs put before text, and with the line ends
+/// of Windows. A note of a vault is taken as it is.
+@derive(Copy)
+pub struct Way { lone: bool = false, mark: bool = false, windows: bool = false }
+
+/// The text as it is written on.
+fn Way.taken(way: Way, raw: str) -> str {
+    if !way.lone { return raw.clone() }
+    let s = if raw.starts_with("\u{feff}") { raw[3..raw.len()].clone() } else { raw.clone() }
+    s.replace("\r\n", "\n").replace("\r", "\n")
+}
+
+/// The text as the file keeps it.
+fn Way.given(way: Way, text: str) -> str {
+    if !way.lone { return text.clone() }
+    let s = if way.windows { text.replace("\n", "\r\n") } else { text.clone() }
+    if way.mark { "\u{feff}$s" } else { s }
+}
+
+/// Opens a single file from anywhere. Nothing is written beside it: its earlier versions go into `root`.
+pub fn Vault.alone(root: str, path: str) -> Vault needs { std.sys.Fs } fails { Trouble } {
+    let title = path[(path.rfind("/") ?? { fail Trouble { why: "$path could not be opened." } }) + 1..path.len()].clone()
+    let changed: i64 = 0
+    try {
+        let about = std.sys.Fs.stat(path)?
+        if about.len > 20000000 { fail Trouble { why: "$title is too big to open as a note." } }
+        changed = about.modified.ns
+    } catch { std.sys.IoError { .. } => fail Trouble { why: "$title could not be opened." }, Trouble { why } => fail Trouble { why } }
+    let raw = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => fail Trouble { why: "$title could not be opened." }, std.Malformed { .. } => fail Trouble { why: unread(title) } }
+    // Something else than text would be ruined by saving it.
+    if raw.contains("\0") { fail Trouble { why: unread(title) } }
+    // The same file always has the same place for its versions.
+    let at: u64 = 0xcbf29ce484222325
+    let low = path.lower()
+    for i in 0..low.len() { at = (at ^ low.byte(i).to_u64()).wrapping_mul(0x100000001b3u64) }
+    // In a file with both kinds of line ends, most of them decide.
+    let pairs: u64 = 0
+    let all: u64 = 0
+    for i in 0..raw.len() { if raw.byte(i) == '\n' { all += 1; if i > 0 && raw.byte(i - 1) == '\r' { pairs += 1 } } }
+    let way = Way { lone: true, mark: raw.starts_with("\u{feff}"), windows: pairs * 2 > all }
+    let text = way.taken(raw)
+    let v = Vault { dir: "$root/.files/$at", place: Map.new(), made_on: Map.new(), way, home: std.path.parent(path) ?? "" }
+    v.add(Note { title, path: path.clone(), known: text.clone(), text: text.clone(), links: links_in(text), changed, disk: changed, folder: "", day: false })
+    v
+}
+
+priv fn unread(title: str) -> str { "$title is not saved in a way Tide can read. In Notepad, use Save as and pick UTF-8, then try again." }
+
+/// The folder photos are in.
+pub fn Vault.photos_in(v: Vault) -> str { if v.way.lone { "${v.home}/photos" } else { "${v.dir}/photos" } }
+
+/// Where a file is among the vaults: the vault and the note. Nothing if it is somewhere else.
+pub fn among(root: str, path: str) -> Option<(str, str)> {
+    if !path.lower().starts_with("${root.lower()}/") || !path.lower().ends_with(".md") { return .None }
+    let parts: Vec<str> = []
+    let rest = path[root.len() + 1..path.len()].clone()
+    for p in rest.split("/") { if p.starts_with(".") { return .None }; parts.push(p.clone()) }
+    let n = parts.len()
+    if n < 3 || !(parts[1].lower() == "pages" || parts[1].lower() == "days" && n == 3) { return .None }
+    .Some((parts[0].clone(), parts[n - 1][0..parts[n - 1].len() - 3].clone()))
+}
+
+pub fn is_day(s: str) -> bool {
+    if s.len() != 10 { return false }
+    for i in 0..10u64 {
+        let c = s.byte(i)
+        let dash = i == 4 || i == 7
+        if dash && c != '-' { return false }
+        if !dash && (c < '0' || c > '9') { return false }
+    }
+    true
+}
+
+struct Read { text: str, changed: i64, ok: bool }
+
+priv fn walk(mut into: Vec<str>, mut folders: Vec<str>, top: str, inside: str, depth: u64) needs { std.sys.Fs } {
+    if depth > 16 { return }
+    let dir = if inside.len() == 0 { top.clone() } else { "$top/$inside" }
+    let listed = std.sys.Fs.list(dir) ?? []
+    for e in listed {
+        if e.name.starts_with(".") { continue }
+        if e.kind is .Dir {
+            let sub = if inside.len() == 0 { e.name.clone() } else { "$inside/${e.name}" }
+            folders.push(sub.clone())
+            walk(mut into, mut folders, top, sub, depth + 1)
+        } else if e.kind is .File && e.name.ends_with(".md") { into.push("$dir/${e.name}") }
+    }
+}
+
+priv fn read(path: str) -> Read needs { std.sys.Fs } {
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        Read { text, changed: std.sys.Fs.stat(path)?.modified.ns, ok: true }
+    } catch { std.sys.IoError { .. } => Read { text: "", changed: 0, ok: false }, std.Malformed { .. } => Read { text: "", changed: 0, ok: false } }
+}
+
+pub fn Vault.load(dir: str) -> Vault needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let paths: Vec<str> = []
+    let none: Vec<str> = []
+    let folders: Vec<str> = []
+    walk(mut paths, mut none, "$dir/days", "", 0)
+    let days = paths.len()
+    walk(mut paths, mut folders, "$dir/pages", "", 0)
+    folders.sort()
+    // Opening a file is mostly waiting, so they are read side by side.
+    let texts = std.tasks.par_map_dynamic(paths, 32, { p => read(p) })
+    let v = Vault { dir: dir.clone(), folders: move folders, place: Map.new(), made_on: Map.new() }
+    for i in 0..paths.len() {
+        let path = paths[i]
+        let r = texts[i]
+        // Left out, and so never written over.
+        if !r.ok { v.bad.push("$path could not be read"); continue }
+        let from = (path.rfind("/") ?? 0) + 1
+        let title = path[from..path.len() - 3].clone()
+        // Links go by name alone, so a second note of the same name would hide the first.
+        if v.place.contains(key(title)) { v.bad.push("$path has the same name as another note. Rename one of them"); continue }
+        let top = "$dir/pages".len() + 1
+        let folder = if i < days || from <= top { "" } else { path[top..from - 1].clone() }
+        v.add(Note { title, path: path.clone(), known: r.text.clone(), text: r.text.clone(), links: links_in(r.text), changed: r.changed, disk: r.changed, folder, day: i < days })
+    }
+    v.pins = v.read_pins()
+    // What is not written down yet is worked out once, as saving a file again loses its first date.
+    add_made(dir, v.date_all())
+    v
+}
+
+priv fn Vault.add(mut v: Vault, move n: Note) {
+    v.place.insert(key(n.title), v.notes.len())
+    v.notes.push(move n)
+}
+
+pub fn Vault.find(v: Vault, title: str) -> Option<u64> { v.place.lookup(key(title)) }
+
+pub fn Vault.path_in(v: Vault, title: str, folder: str) -> str {
+    if is_day(title) { "${v.dir}/days/$title.md" } else if folder.len() == 0 { "${v.dir}/pages/$title.md" } else { "${v.dir}/pages/$folder/$title.md" }
+}
+
+/// The note of that name, made ready but not written if there is none.
+pub fn Vault.open_in(mut v: Vault, title: str, folder: str) -> u64 {
+    if v.find(title) is .Some(i) { return i }
+    let day = is_day(title)
+    v.add(Note { title: title.clone(), path: v.path_in(title, folder), text: "", known: "", day, folder: if day { "" } else { folder.clone() }, real: false })
+    v.notes.len() - 1
+}
+
+pub fn Vault.open(mut v: Vault, title: str) -> u64 { v.open_in(v.name(title), "") }
+
+/// The name as first written, so `[[candy shop]]` opens "Candy Shop".
+pub fn Vault.name(v: Vault, title: str) -> str {
+    if v.find(title) is .Some(i) { return v.notes[i].title.clone() }
+    let id = key(title)
+    for n in v.notes { for l in n.links { if key(l) == id { return l.clone() } } }
+    title.clone()
+}
+
+/// The text of a note changed. Answers whether its links did.
+pub fn Vault.put(mut v: Vault, i: u64, text: str, now: i64) -> bool {
+    let links = links_in(text)
+    let same = links == v.notes[i].links
+    v.notes[i].text = text.clone()
+    v.notes[i].links = move links
+    v.notes[i].changed = now
+    !same
+}
+
+/// Like `2026-12-29 141502`, by the clock on the wall.
+pub fn stamp(ns: i64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns }
+    let secs = ns / 1000000000 + (std.sys.Clock.zone_offset(t) catch { std.sys.IoError { .. } => 0 })
+    let s = ((secs % 86400 + 86400) % 86400).to_u64()
+    let day = std.time.civil_from_days((secs - s.to_i64()) / 86400)
+    "${day_name(day)} ${two(s / 3600)}${two(s / 60 % 60)}${two(s % 60)}"
+}
+
+/// Puts away what a note held, under the time it was last changed.
+priv fn put_away(c: Chore) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = "${c.dir}/.history/${c.title}"
+    std.sys.Fs.make_dir_all(dir)?
+    let when = std.sys.Fs.stat(c.path)?.modified.ns
+    loop {
+        let to = "$dir/${stamp(when)}.md"
+        if !std.sys.Fs.exists(to)? { std.sys.write_text(to, c.known)?; return }
+        if (std.sys.Fs.read_text(to) catch { std.Malformed { .. } => "", std.sys.IoError { .. } => "" }) == c.known { return }
+        when += 1000000000
+    }
+}
+
+/// A note to save, with all that takes, so it can be done while writing goes on.
+pub struct Chore { i: u64, dir: str, title: str, path: str, text: str, known: str, kept: i64, way: Way = Way {} }
+
+/// How saving went: the text that is on the disk now, or why it is not.
+pub struct Saved { i: u64, text: str, made: str = "", kept: i64 = 0, disk: i64 = 0, other: Option<str> = .None, fault: str = "" }
+
+pub fn Vault.chore(v: Vault, i: u64) -> Option<Chore> {
+    let n = v.notes[i]
+    if n.text == n.known || n.gone { return .None }
+    .Some(Chore { i, dir: v.dir.clone(), title: n.title.clone(), path: n.path.clone(), text: n.text.clone(), known: n.known.clone(), kept: n.kept, way: v.way })
+}
+
+/// Takes in how saving went. Answers where another program's version was put, if there was one.
+pub fn Vault.saved(mut v: Vault, s: Saved) -> Option<str> {
+    if s.fault.len() > 0 { return .None }
+    v.notes[s.i].known = s.text.clone()
+    v.notes[s.i].kept = s.kept
+    v.notes[s.i].real = true
+    v.notes[s.i].disk = s.disk
+    if s.made.len() > 0 && v.notes[s.i].made.len() == 0 { v.notes[s.i].made = s.made.clone(); v.count_made() }
+    s.other.clone()
+}
+
+pub fn Vault.save(mut v: Vault, i: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let c = match v.chore(i) { .Some(c) => c, .None => return .None }
+    let s = c.write()?
+    v.saved(s)
+}
+
+/// Writes beside the file and then swaps, so a crash leaves the old or the new text, never half.
+/// If something else had changed the file, that version is kept beside it, and this says where.
+pub fn Chore.write(c: Chore) -> Saved needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let path = c.path.clone()
+    let kept = c.kept
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? c.dir)?
+    let other: Option<str> = .None
+    let now = std.sys.Clock.wall().ns
+    let made = ""
+    if !std.sys.Fs.exists(path)? { if !is_day(c.title) && !c.way.lone { made = stamp(now)[0..10].clone() } } else {
+        // A file that cannot be read as text is kept as it is.
+        let raw = std.sys.Fs.read_text(path) catch { std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Denied, path), std.sys.IoError { path: p, kind } => fail std.sys.IoError { path: p, kind } }
+        let disk = c.way.taken(raw)
+        let old = c.known.clone()
+        if disk != old && disk != c.text {
+            let copy = "${path[0..path.rfind(".") ?? path.len()]}.other copy ${stamp(now)}.txt"
+            std.sys.write_text(copy, raw)?
+            other = .Some(copy[(copy.rfind("/") ?? 0) + 1..copy.len()].clone())
+        }
+        // One version when writing starts, one each ten minutes, and one before most of a note goes.
+        let due = kept == 0 || now - kept >= 600000000000
+        if old.trim().len() > 0 && (due || (old.len() > 200 && c.text.len() * 2 < old.len())) {
+            put_away(c)?
+            kept = now
+        }
+    }
+    std.sys.write_text("$path.part", c.way.given(c.text))?
+    std.sys.Fs.rename("$path.part", path)?
+    if made.len() > 0 { add_made(c.dir, [Made { day: made.clone(), title: c.title.clone() }]) }
+    Saved { i: c.i, text: c.text.clone(), made, kept, disk: std.sys.Fs.stat(path)?.modified.ns, other }
+}
+
+/// Earlier versions of a note, newest first, by when they were from.
+pub fn Vault.versions(v: Vault, title: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("${v.dir}/.history/$title") ?? [] {
+        if e.name.ends_with(".md") && e.name.len() == 20 { out.push(e.name[0..17].clone()) }
+    }
+    out.sort()
+    out.reverse()
+    out
+}
+
+pub fn Vault.version(v: Vault, title: str, when: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.read_text("${v.dir}/.history/$title/$when.md") catch { std.Malformed { .. } => fail Trouble { why: "That version could not be read." }, std.sys.IoError { .. } => fail Trouble { why: "That version could not be read." } }
+}
+
+// Bookmarks: one title to a line in the vault's own `pinned.txt`, so they travel with it.
+
+priv fn Vault.read_pins(v: Vault) -> Vec<str> needs { std.sys.Fs } {
+    let r = read("${v.dir}/pinned.txt")
+    let out: Vec<str> = []
+    for l in r.text.lines() { if l.trim().len() > 0 { out.push(l.trim()) } }
+    out
+}
+
+priv fn Vault.write_pins(v: Vault) needs { std.sys.Fs } fails { Trouble } {
+    let all = ""
+    for p in v.pins { all.push(p); all.push("\n") }
+    let to = "${v.dir}/pinned.txt"
+    try { std.sys.write_text("$to.part", all)?; std.sys.Fs.rename("$to.part", to)? } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not save the bookmarks." } }
+}
+
+// When each note was made: a day and a name to a line in the vault's own `made.txt`, so it travels with the notes.
+// The file's own dates do not last, as every save makes a new file.
+
+pub struct Made { day: str, title: str }
+
+priv fn read_made(dir: str) -> Vec<Made> needs { std.sys.Fs } {
+    let r = read("$dir/made.txt")
+    let out: Vec<Made> = []
+    for l in r.text.lines() {
+        if l.len() < 12 || !l.is_char_boundary(10) || !l.is_char_boundary(11) || !is_day(l[0..10]) { continue }
+        out.push(Made { day: l[0..10].clone(), title: l[11..l.len()].trim() })
+    }
+    out
+}
+
+/// Not being able to write it only means that it is worked out again next time.
+priv fn write_made(dir: str, mut all: Vec<Made>) needs { std.sys.Fs } {
+    all.sort_by({ a, b => if a.day != b.day { a.day.cmp(b.day) } else { a.title.cmp(b.title) } })
+    let text = ""
+    for m in all { text.push("${m.day} ${m.title}\n") }
+    try { std.sys.write_text("$dir/made.txt.part", text)?; std.sys.Fs.rename("$dir/made.txt.part", "$dir/made.txt")? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Writes down the notes that are not there yet.
+priv fn add_made(dir: str, more: Vec<Made>) needs { std.sys.Fs } {
+    if more.len() == 0 { return }
+    let all = read_made(dir)
+    let known: Map<str, bool> = Map.new()
+    for m in all { known.insert(key(m.title), true) }
+    let had = all.len()
+    for m in more { if !known.contains(key(m.title)) { all.push(m.clone()) } }
+    if all.len() > had { write_made(dir, mut all) }
+}
+
+/// A note got another name, or went away.
+priv fn Vault.remade(v: Vault, old: str, now: Option<Made>) needs { std.sys.Fs } {
+    let all = read_made(v.dir)
+    let to = if now is .Some(m) { key(m.title) } else { key(old) }
+    all.retain({ m => key(m.title) != key(old) && key(m.title) != to })
+    if now is .Some(m) { if m.day.len() > 0 { all.push(m.clone()) } }
+    write_made(v.dir, mut all)
+}
+
+/// Whether a note is still named after when it was made, like `Note 2026-12-29 14.15.02`.
+pub fn timed(title: str) -> bool {
+    if title.len() != 24 || !(title.starts_with("Note ") || title.starts_with("Idea ")) { return false }
+    for i in 0..24u64 { if title.byte(i) >= 128 { return false } }
+    is_day(title[5..15]) && title.byte(18) == '.' && title.byte(21) == '.'
+}
+
+/// The day a note was made as far as can be told: from its name, its earliest version or its file.
+/// Versions from before `since` are of another note of that name, which was deleted then.
+priv fn first_day(dir: str, title: str, changed: i64, since: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if timed(title) { return title[5..15].clone() }
+    // A file from 1970 is one without a date.
+    let day = stamp(if changed > 31536000000000000 { changed } else { std.sys.Clock.wall().ns })[0..10].clone()
+    for e in std.sys.Fs.list("$dir/.history/$title") ?? [] {
+        if e.name.len() != 20 || !e.name.ends_with(".md") || !e.name.is_char_boundary(10) { continue }
+        if is_day(e.name[0..10]) && e.name[0..10] < day && e.name[0..17] > since { day = e.name[0..10].clone() }
+    }
+    day
+}
+
+/// When notes were last deleted, like `2026-12-29 132517`, by their names in small letters.
+priv fn deletions(dir: str) -> Map<str, str> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    for e in std.sys.Fs.list("$dir/.trash") ?? [] {
+        let at = e.name.rfind(" (deleted ") ?? { continue }
+        if e.name.len() != at + 31 || !e.name.is_char_boundary(at + 20) || !is_day(e.name[at + 10..at + 20]) || !e.name.ends_with(").md") { continue }
+        let (id, when) = (key(e.name[0..at]), e.name[at + 10..at + 27].clone())
+        if (out.lookup(id) ?? "") < when { out.insert(id, when) }
+    }
+    out
+}
+
+/// Gives every note that has none the day it was made. Answers those that were not written down.
+priv fn Vault.date_all(mut v: Vault) -> Vec<Made> needs { std.sys.Fs, std.sys.Clock } {
+    let known: Map<str, str> = Map.new()
+    for m in read_made(v.dir) { known.insert(key(m.title), m.day.clone()) }
+    let more: Vec<Made> = []
+    let gone = deletions(v.dir)
+    for i in 0..v.notes.len() {
+        if v.notes[i].day || v.notes[i].gone || !v.notes[i].real || v.notes[i].made.len() > 0 { continue }
+        let title = v.notes[i].title.clone()
+        let since = gone.lookup(key(title)) ?? ""
+        // One from before a note of that name was deleted is that note's.
+        let old = known.lookup(key(title))
+        if old is .Some(day) && (since.len() == 0 || day >= since[0..10]) { v.notes[i].made = day.clone(); continue }
+        let day = first_day(v.dir, title, v.notes[i].changed, since)
+        v.notes[i].made = day.clone()
+        if old is .Some(_) { v.remade(title, .Some(Made { day, title: title.clone() })) } else { more.push(Made { day, title }) }
+    }
+    v.count_made()
+    more
+}
+
+/// The days some notes were made, as `made.txt` has them.
+pub fn Vault.made_list(v: Vault, some: Vec<u64>) -> Vec<Made> {
+    let out: Vec<Made> = []
+    for i in some { if v.notes[i].made.len() > 0 { out.push(Made { day: v.notes[i].made.clone(), title: v.notes[i].title.clone() }) } }
+    out.sort_by({ a, b => if a.day != b.day { a.day.cmp(b.day) } else { a.title.cmp(b.title) } })
+    out
+}
+
+priv fn Vault.count_made(mut v: Vault) {
+    v.made_on.clear()
+    for n in v.notes { if !n.gone && n.made.len() > 0 { v.made_on.insert(n.made.clone(), (v.made_on.lookup(n.made) ?? 0) + 1) } }
+}
+
+/// The notes made on a day, by name, each with its first line. Empty ones are last.
+pub fn Vault.from_day(v: Vault, day: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    if !v.made_on.contains(day) { return out }
+    // Those with words come first. Only as many as are shown are read.
+    let all: Vec<(str, u64)> = []
+    for i in 0..v.notes.len() {
+        let n = v.notes[i]
+        if !n.gone && n.made == day { all.push(("${if n.text.trim().len() == 0 { "1" } else { "0" }}${key(n.title)}", i)) }
+    }
+    all.sort_by({ a, b => a.0.cmp(b.0) })
+    for (_, i) in all {
+        if out.len() >= 60 { break }
+        let line = ""
+        for l in v.notes[i].text.lines() { line = plain(l).replace("[[", "").replace("]]", "").trim(); if line.len() > 0 { break } }
+        out.push(Hit { title: v.notes[i].title.clone(), line: start_of(line, 160) })
+    }
+    out
+}
+
+pub fn Vault.pinned(v: Vault, title: str) -> bool {
+    let id = key(title)
+    v.pins.any({ p => key(p) == id })
+}
+
+pub fn Vault.pin(mut v: Vault, title: str) needs { std.sys.Fs } fails { Trouble } {
+    let id = key(title)
+    if v.pinned(title) { v.pins.retain({ p => key(p) != id }) } else { v.pins.push(title.clone()) }
+    v.write_pins()?
+}
+
+/// Saves a note that is about to be moved, so nothing written is left behind.
+priv fn Vault.settle(mut v: Vault, i: u64) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let title = v.notes[i].title.clone()
+    let _ = v.save(i) catch { std.sys.IoError { .. } => fail Trouble { why: "Could not save $title." } }
+}
+
+priv fn swap(from: str, to: str, what: str) needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.rename(from, to) catch { std.sys.IoError { .. } => fail Trouble { why: "Could not $what." } }
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true } }
+
+/// Gives a note, person or tag another name, here, on disk and in every note that links to it.
+/// Returns the name it got.
+pub fn Vault.rename(mut v: Vault, old: str, wanted: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let kind = kind_of(old)
+    let name = target(wanted).replace("[", "").replace("]", "").trim()
+    while name.starts_with("@") || name.starts_with("#") || name.starts_with(".") { name = name[1..name.len()].trim() }
+    if name.len() == 0 { fail Trouble { why: "A name needs at least one letter or number." } }
+    if kind is .Person | .Tag {
+        let fit = ""
+        for i in 0..name.len() { if name.byte(i) >= 128 || word_at(name, i) { if name.is_char_boundary(i) { fit.push(name[i..char_end(name, i)]) } } else { fit.push("-") } }
+        name = "${old[0..1]}$fit"
+    }
+    if is_day(old) || is_day(name) { fail Trouble { why: "Days keep their dates as names." } }
+    if name == old { return name }
+    let same = key(name) == key(old)
+    if !same {
+        if v.find(name) is .Some(_) { fail Trouble { why: "There is already something called $name." } }
+        for n in v.notes { if !n.gone && n.links.any({ l => key(l) == key(name) }) { fail Trouble { why: "There is already something called $name." } } }
+    }
+    if v.find(old) is .Some(i) {
+        v.settle(i)?
+        let to = v.path_in(name, v.notes[i].folder)
+        if v.notes[i].real {
+            if !same && there(to) { fail Trouble { why: "There is already a file called $name.md." } }
+            swap(v.notes[i].path, to, "rename it")?
+        }
+        if there("${v.dir}/.history/$old") && !there("${v.dir}/.history/$name") { swap("${v.dir}/.history/$old", "${v.dir}/.history/$name", "move its earlier versions")? }
+        let _ = v.place.remove(key(old))
+        v.place.insert(key(name), i)
+        v.notes[i].title = name.clone()
+        v.notes[i].path = move to
+    }
+    for i in 0..v.notes.len() {
+        if v.notes[i].gone || !v.notes[i].links.any({ l => key(l) == key(old) }) { continue }
+        v.notes[i].text = relink(v.notes[i].text, old, name)
+        v.notes[i].links = links_in(v.notes[i].text)
+        v.settle(i)?
+    }
+    if v.pinned(old) {
+        v.pins = v.pins.map({ p => if key(p) == key(old) { name.clone() } else { p.clone() } })
+        v.write_pins()?
+    }
+    if v.find(name) is .Some(i) { v.remade(old, .Some(Made { day: v.notes[i].made.clone(), title: name.clone() })) }
+    name
+}
+
+fn char_end(s: str, i: u64) -> u64 {
+    let e = i + 1
+    while e < s.len() && !s.is_char_boundary(e) { e += 1 }
+    e
+}
+
+/// The way from a note back up to the vault.
+priv fn up(folder: str) -> str {
+    let n: u64 = 1
+    for p in folder.split("/") { if p.len() > 0 { n += 1 } }
+    "../".repeat(n)
+}
+
+/// After a note's file has moved: photos are found from where the note is, so other apps can follow them too.
+priv fn Vault.arrived(mut v: Vault, i: u64) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    v.notes[i].path = v.path_in(v.notes[i].title, v.notes[i].folder)
+    v.notes[i].text = photo_links(v.notes[i].text, up(v.notes[i].folder))
+    v.settle(i)?
+}
+
+/// Moves a note into a folder, making the folder if need be.
+pub fn Vault.move_note(mut v: Vault, title: str, into: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let folder = clean(into)
+    let i = v.find(title) ?? { return }
+    if v.notes[i].day || v.notes[i].folder == folder { return }
+    v.settle(i)?
+    v.new_folder(folder)?
+    let to = v.path_in(v.notes[i].title, folder)
+    if there(to) { fail Trouble { why: "There is already a note called $title there." } }
+    if v.notes[i].real { swap(v.notes[i].path, to, "move it")? }
+    v.notes[i].folder = move folder
+    v.arrived(i)?
+}
+
+pub fn Vault.new_folder(mut v: Vault, wanted: str) needs { std.sys.Fs } fails { Trouble } {
+    let folder = clean(wanted)
+    if folder.len() == 0 { return }
+    std.sys.Fs.make_dir_all("${v.dir}/pages/$folder") catch { std.sys.IoError { .. } => fail Trouble { why: "Could not make that folder." } }
+    let path = folder
+    while path.len() > 0 {
+        if !v.folders.contains(path) { v.folders.push(path.clone()) }
+        path = path[0..path.rfind("/") ?? 0].clone()
+    }
+    v.folders.sort()
+}
+
+pub fn parent(folder: str) -> str { folder[0..folder.rfind("/") ?? 0].clone() }
+
+pub fn leaf(folder: str) -> str {
+    let parts = folder.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+pub fn inside(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
+
+/// Gives a folder another name where it is, and returns its new path.
+pub fn Vault.rename_folder(mut v: Vault, old: str, wanted: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let name = clean(wanted.replace("/", "-"))
+    if name.len() == 0 { fail Trouble { why: "A folder needs a name." } }
+    let top = parent(old)
+    v.relocate(old, if top.len() == 0 { name } else { "$top/$name" })?
+}
+
+/// Puts a folder, and all that is in it, inside another. An empty name means outside of any.
+pub fn Vault.move_folder(mut v: Vault, old: str, into: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if inside(into, old) { fail Trouble { why: "A folder cannot go inside itself." } }
+    v.relocate(old, if into.len() == 0 { leaf(old) } else { "$into/${leaf(old)}" })?
+}
+
+priv fn Vault.relocate(mut v: Vault, old: str, new: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if new == old { return new.clone() }
+    let (from, to) = ("${v.dir}/pages/$old", "${v.dir}/pages/$new")
+    if key(old) != key(new) && there(to) { fail Trouble { why: "There is already a folder called ${leaf(new)} there." } }
+    for i in 0..v.notes.len() { if !v.notes[i].gone && !v.notes[i].day && inside(v.notes[i].folder, old) { v.settle(i)? } }
+    swap(from, to, "move that folder")?
+    v.folders = v.folders.map({ f => if inside(f, old) { "$new${f[old.len()..f.len()]}" } else { f.clone() } })
+    v.folders.sort()
+    for i in 0..v.notes.len() {
+        if v.notes[i].gone || v.notes[i].day || !inside(v.notes[i].folder, old) { continue }
+        let f = v.notes[i].folder.clone()
+        v.notes[i].folder = "$new${f[old.len()..f.len()]}"
+        v.arrived(i)?
+    }
+    new.clone()
+}
+
+/// Takes away a folder with nothing in it.
+pub fn Vault.remove_folder(mut v: Vault, folder: str) needs { std.sys.Fs } fails { Trouble } {
+    let path = "${v.dir}/pages/$folder"
+    let listed = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => fail Trouble { why: "Could not look inside that folder." } }
+    if listed.len() > 0 { fail Trouble { why: "Only an empty folder can go. Move or delete what is in it first." } }
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => fail Trouble { why: "Could not remove that folder." } }
+    v.folders.retain({ f => f != folder })
+}
+
+/// Puts a note in the vault's `.trash` folder.
+pub fn Vault.trash(mut v: Vault, title: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let i = v.find(title) ?? { return }
+    v.settle(i)?
+    if v.notes[i].real {
+        let dir = "${v.dir}/.trash"
+        std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail Trouble { why: "Could not delete it." } }
+        swap(v.notes[i].path, "$dir/${v.notes[i].title} (deleted ${stamp(std.sys.Clock.wall().ns)}).md", "delete it")?
+    }
+    let _ = v.place.remove(key(title))
+    v.notes[i].gone = true
+    v.notes[i].text = ""
+    v.notes[i].known = ""
+    v.notes[i].links = []
+    if v.notes[i].made.len() > 0 { v.remade(title, .None); v.notes[i].made = ""; v.count_made() }
+    if v.pinned(title) { v.pin(title)? }
+}
+
+/// Notes in a folder by name. Days, people and tags are not among them.
+pub fn Vault.notes_in(v: Vault, folder: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..v.notes.len() {
+        let n = v.notes[i]
+        if !n.gone && n.real && !n.day && n.folder == folder && kind_of(n.title) is .Page { out.push(i) }
+    }
+    out.sort_by({ a, b => key(v.notes[a].title).cmp(key(v.notes[b].title)) })
+    out
+}
+
+pub fn Vault.folders_in(v: Vault, folder: str) -> Vec<str> {
+    v.folders.filter({ f => f.len() > 0 && parent(f) == folder })
+}
+
+/// Lines that mention a page, newest day first, then pages.
+pub fn Vault.backlinks(v: Vault, title: str) -> Vec<Hit> {
+    let id = key(title)
+    let from: Vec<u64> = []
+    for i in 0..v.notes.len() { if v.notes[i].links.any({ l => is_key(l, id) }) && key(v.notes[i].title) != id { from.push(i) } }
+    from.sort_by({ a, b => {
+        let day = v.notes[a].day
+        if day != v.notes[b].day { if day { std.Ordering.Less } else { std.Ordering.Greater } } else if day { v.notes[b].title.cmp(v.notes[a].title) } else { v.notes[a].title.cmp(v.notes[b].title) }
+    } })
+    let out: Vec<Hit> = []
+    for i in from {
+        let inside = false
+        for line in v.notes[i].text.lines() {
+            if is_fence(line, inside) { inside = !inside; continue }
+            if !inside && links_in(line).any({ l => key(l) == id }) { out.push(Hit { title: v.notes[i].title.clone(), line: line.trim() }) }
+        }
+    }
+    out
+}
+
+/// Everything linked or with a page of its own, most mentioned first.
+pub fn Vault.topics(v: Vault) -> Vec<Topic> {
+    let at: Map<str, u64> = Map.new()
+    let out: Vec<Topic> = []
+    for n in v.notes {
+        if n.gone || !n.real || n.day { continue }
+        at.insert(key(n.title), out.len())
+        out.push(Topic { title: n.title.clone(), count: 0, changed: n.changed })
+    }
+    for n in v.notes {
+        let own = key(n.title)
+        for l in n.links {
+            let id = key(l)
+            if id == own || is_day(id) { continue }
+            if at.lookup(id) is .Some(i) { out[i].count += 1 } else { at.insert(id, out.len()); out.push(Topic { title: l.clone(), count: 1, changed: 0 }) }
+        }
+    }
+    out.sort_by({ a, b => if a.count != b.count { b.count.cmp(a.count) } else { a.title.cmp(b.title) } })
+    out
+}
+
+/// Notes holding every word asked for, those named so first. Also how many there are in all.
+pub fn Vault.search(v: Vault, query: str, most: u64) -> (Vec<Hit>, u64) {
+    let words = query.lower().split_whitespace()
+    let out: Vec<Hit> = []
+    if words.len() == 0 { return (out, 0) }
+    let named: Vec<u64> = []
+    let held: Vec<u64> = []
+    for i in 0..v.notes.len() {
+        let n = v.notes[i]
+        if n.gone { continue }
+        if words.all({ w => holds(n.title, w) }) { if n.real { named.push(i) } } else if words.all({ w => holds(n.text, w) || holds(n.title, w) }) { held.push(i) }
+    }
+    // What is linked to without having a page.
+    let at: Map<str, u64> = Map.new()
+    let loose: Vec<Topic> = []
+    for n in v.notes {
+        for l in n.links {
+            if !words.all({ w => holds(l, w) }) { continue }
+            let id = key(l)
+            if id == key(n.title) || is_day(id) || v.find(id) is .Some(_) { continue }
+            if at.lookup(id) is .Some(i) { loose[i].count += 1 } else { at.insert(id, loose.len()); loose.push(Topic { title: l.clone(), count: 1, changed: 0 }) }
+        }
+    }
+    loose.sort_by({ a, b => if a.count != b.count { b.count.cmp(a.count) } else { a.title.cmp(b.title) } })
+    for t in loose { out.push(Hit { title: t.title.clone(), line: "Mentioned ${t.count} times" }) }
+    let total = out.len() + named.len() + held.len()
+    named.append_copy(held)
+    for i in named {
+        if out.len() >= most { break }
+        // The line holding the most of the words, and the first such line.
+        let best = ""
+        let top: u64 = 0
+        for l in v.notes[i].text.lines() {
+            let score = words.count({ w => holds(l, w) })
+            if score > top || (best.len() == 0 && l.trim().len() > 0) { best = l.trim(); top = score }
+            if top == words.len() { break }
+        }
+        out.push(Hit { title: v.notes[i].title.clone(), line: best })
+    }
+    (out, total)
+}
+
+/// The first letters of a text, never half a letter.
+pub fn start_of(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { text[0..text.floor_char_boundary(most)].clone() } }
+
+/// Notes from this same date in other years, newest first.
+pub fn Vault.on_this_day(v: Vault, day: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for n in v.notes {
+        if n.day && !n.gone && n.title != day && n.title < day && n.title[4..10] == day[4..10] && n.text.trim().len() > 0 {
+            out.push(Hit { title: n.title.clone(), line: start_of(n.text.trim(), 400) })
+        }
+    }
+    out.sort_by({ a, b => b.title.cmp(a.title) })
+    out
+}
+
+/// Gives a note its file, even an empty one, so it is there next time.
+pub fn Vault.make(mut v: Vault, title: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let i = v.find(title) ?? { return }
+    if v.notes[i].real || v.notes[i].day { return }
+    if v.notes[i].text.len() > 0 { v.settle(i)?; return }
+    let path = v.notes[i].path.clone()
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? v.dir)?
+        if !std.sys.Fs.exists(path)? { std.sys.write_text(path, "")? }
+        v.notes[i].disk = std.sys.Fs.stat(path)?.modified.ns
+    } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not make $title." } }
+    v.notes[i].real = true
+    v.notes[i].changed = std.sys.Clock.wall().ns
+    add_made(v.dir, v.date_all())
+}
+
+/// Reads a note again if another program changed its file. One with unsaved words is left for `save` to sort out.
+pub fn Vault.reread(mut v: Vault, i: u64) -> bool needs { std.sys.Fs } {
+    if v.notes[i].gone || !v.notes[i].real || v.notes[i].text != v.notes[i].known { return false }
+    let when = try { std.sys.Fs.stat(v.notes[i].path)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+    if when == v.notes[i].disk { return false }
+    if when == 0 {
+        // Taken away or being swapped. Its words stay here until it is back.
+        return false
+    }
+    let r = read(v.notes[i].path)
+    if !r.ok { return false }
+    r.text = v.way.taken(r.text)
+    v.notes[i].disk = r.changed
+    if r.text == v.notes[i].known { return false }
+    v.notes[i].known = r.text.clone()
+    v.notes[i].text = r.text.clone()
+    v.notes[i].links = links_in(r.text)
+    v.notes[i].changed = r.changed
+    true
+}
+
+/// The files that changed since the last look, and every folder.
+pub struct Glance { dir: str, paths: Vec<str>, folders: Vec<str> }
+
+/// When each note's file was last changed, as far as is known here.
+pub fn Vault.times(v: Vault) -> Map<str, i64> {
+    let out: Map<str, i64> = Map.new()
+    for n in v.notes { if !n.gone { out.insert(n.path.clone(), n.disk) } }
+    out
+}
+
+/// Looks over a vault's files without reading them, or only at `one`.
+pub fn glance(dir: str, one: str, mut last: Map<str, i64>) -> Glance needs { std.sys.Fs } {
+    let all: Vec<str> = if one.len() > 0 { [one.clone()] } else { [] }
+    let none: Vec<str> = []
+    let folders: Vec<str> = []
+    if one.len() == 0 {
+        walk(mut all, mut none, "$dir/days", "", 0)
+        walk(mut all, mut folders, "$dir/pages", "", 0)
+    }
+    folders.sort()
+    let paths: Vec<str> = []
+    for p in all {
+        let when = try { std.sys.Fs.stat(p)?.modified.ns } catch { std.sys.IoError { .. } => -1 }
+        if when < 0 || last.lookup(p) is .Some(was) && was == when { continue }
+        last.insert(p.clone(), when)
+        paths.push(p.clone())
+    }
+    Glance { dir: dir.clone(), paths, folders }
+}
+
+/// Takes in note files and folders that were not there before.
+pub fn Vault.arrivals(mut v: Vault, g: Glance) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if g.dir != v.dir { return false }
+    let news = g.folders != v.folders
+    v.folders = g.folders.clone()
+    for path in g.paths {
+        let title = path[(path.rfind("/") ?? 0) + 1..path.len() - 3].clone()
+        if v.find(title) is .Some(at) {
+            // A page opened here that got its file elsewhere.
+            if !v.notes[at].real && v.notes[at].text.len() == 0 && v.notes[at].path == path { v.notes[at].real = true; news = true }
+            continue
+        }
+        let r = read(path)
+        if !r.ok { continue }
+        let top = "${v.dir}/pages".len() + 1
+        let from = path.len() - title.len() - 3
+        let day = path.starts_with("${v.dir}/days/")
+        let folder = if day || from <= top { "" } else { path[top..from - 1].clone() }
+        v.add(Note { title, path: path.clone(), known: r.text.clone(), text: r.text.clone(), links: links_in(r.text), changed: r.changed, disk: r.changed, folder, day })
+        news = true
+    }
+    // Written down when they are next loaded, unless what brought them did.
+    if news { let _ = v.date_all() }
+    news
+}

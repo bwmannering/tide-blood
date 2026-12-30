@@ -1,0 +1,546 @@
+/// The paper: which words go on which row, where the caret is, and what a press lands on.
+/// Everything that needs measuring happens here, before drawing.
+namespace tide
+
+const SIDE: f32 = 284.0
+const TABS: f32 = 48.0
+
+/// One line as it is shown. A long paragraph takes several, and `line` to `end` is all of it.
+/// `ca` to `cb` is where the caret is in it, and `hang` how far its later rows are set in.
+@derive(Copy)
+pub struct Row { a: u64, b: u64, line: u64, end: u64, ca: u64, cb: u64, kind: u8, first: bool, h: f32, hang: f32, pad: f32 = 0.0, ink: Hue = Hue {} }
+
+pub fn is_code(kind: u8) -> bool { kind == CODE || kind == OPEN || kind == SHUT }
+
+/// How far in a row starts.
+pub fn App.set_in(s: App, r: Row) -> f32 { if is_code(r.kind) { 16.0 * s.unit } else if r.first { 0.0 } else { r.hang } }
+
+/// Something that scrolls: how far down it is shown, where it is on its way to, how far it can go, and how tall the part in sight is.
+@derive(Copy, Eq)
+pub struct Roll { at: f32 = 0.0, to: f32 = 0.0, most: f32 = 0.0, high: f32 = 0.0 }
+
+/// Where something should scroll to, at once or gliding.
+@derive(Copy)
+pub struct Goal { which: u64, to: f32, glide: bool }
+
+/// The page, the note beside it, and the notes in the sidebar.
+const PAGE: u64 = 0
+const OTHER: u64 = 1
+const LIST: u64 = 2
+
+/// The empty edge beside a page this wide.
+pub fn gutter(wide: f32) -> f32 { clamp(wide * 0.06, 20.0, 64.0) }
+
+/// How wide the words of a page are, in a part of the window this wide.
+pub fn App.words_w(s: App, wide: f32) -> f32 { std.f32.round(std.num.max(120.0, std.num.min(wide, 700.0 * s.unit + wide * 0.12) - gutter(wide) * 2.0)) }
+
+/// How far below the tabs a page starts.
+pub fn above(wide: f32) -> f32 { clamp(wide * 0.05, 28.0, 52.0) - 4.0 }
+
+/// From where to where something is selected.
+@derive(Copy, Eq)
+pub struct Held { x: u64, y: u64 }
+
+/// Where a paragraph goes on to another row.
+@derive(Eq)
+pub struct Cuts { at: Vec<u64>, hang: f32 }
+
+/// A photo ready to draw, or its name with no size when it could not be read.
+@derive(Copy)
+pub struct Photo { id: ui.ImageId, w: f32, h: f32 }
+
+/// Where a selection covers a row.
+@derive(Copy)
+pub struct Mark { row: u64, x0: f32, x1: f32 }
+
+@derive(Copy)
+pub struct Press { x: f32, y: f32, keep: bool, twice: bool, follow: bool = false }
+
+pub fn App.size(s: App, kind: u8) -> f32 { s.unit * match kind { 1 => 27.0, 2 => 22.7, 3 => 19.8, _ => 18.0 } }
+
+pub fn App.tall_as(s: App, kind: u8) -> f32 { if is_code(kind) { return std.f32.round(s.unit * match kind { CODE => 25.0, OPEN => 38.0, _ => 22.0 }) }; s.size(kind) * if kind >= 1 && kind <= 3 { 1.35 } else { 1.7 } }
+
+pub fn face_of(kind: u8) -> u8 { if kind >= 1 && kind <= 3 { HEAD } else { BODY } }
+
+/// The code font looks larger than the others at the same size.
+const CODE_SIZE: f32 = 0.88
+const CODE_ROOM: f32 = 0.264
+
+pub fn face_for(p: Span, kind: u8) -> u8 { if p.code { ui.FACE_MONO } else if kind >= 1 && kind <= 3 { HEAD } else if p.bold { BOLD } else if p.slant { SLANT } else { BODY } }
+
+/// How much room what stands in for a mark takes.
+pub fn App.stand_in(s: App, p: Span, kind: u8) -> f32 { s.size(kind) * match p.show { .Dot | .Box | .Ticked => 1.5, .Bar => 1.17, .Tab => 1.936, _ => 0.0 } }
+
+/// How wide a line is from one place to another, the way it is shown.
+fn App.long(s: App, line: str, all: Vec<Span>, from: u64, to: u64, kind: u8, sh: ui.Window) -> f32 needs { ui.WindowHost } {
+    let x: f32 = 0.0
+    for p in all {
+        if p.b <= from { continue }
+        if p.a >= to { break }
+        let a = if p.a > from { p.a } else { from }
+        let b = if p.b < to { p.b } else { to }
+        // A bit of code among words has a little room around it.
+        if p.code && !is_code(kind) && p.show is .Text { if p.a >= from { x += s.size(kind) * CODE_ROOM }; if p.b <= to { x += s.size(kind) * CODE_ROOM } }
+        if p.show is .Text { x += sh.measure_text(line[a..b], s.size(kind) * (if p.code { CODE_SIZE } else { 1.0 }), face_for(p, kind), "") } else if b == p.b { x += s.stand_in(p, kind) }
+    }
+    x
+}
+
+/// Where a paragraph goes on to another row, remembered so only a changed one is measured again.
+fn App.wrap(mut s: App, line: str, kind: u8, ca: u64, cb: u64, sh: ui.Window) -> Cuts needs { ui.WindowHost } {
+    // Code looks different from the same words outside it.
+    let name = if kind == CODE { "\n$line" } else { line.clone() }
+    if ca == AWAY { if s.breaks.lookup(name) is .Some(known) { return known } }
+    if kind == OPEN || kind == SHUT { return Cuts { at: [], hang: 0.0 } }
+    let full = if kind == CODE { s.width - 32.0 * s.unit } else { s.width }
+    let all = spans(line, kind, ca, cb)
+    let l = if kind == 0 || kind == 4 || kind == 5 { lead(line) } else { Span { a: 0, b: 0 } }
+    let hang = if l.b > 0 { std.num.min(s.long(line, all, 0, l.b, kind, sh), s.width / 3.0) } else { 0.0 }
+    // The paragraph being written is nearly the one from before: rows well ahead of the change stay.
+    let same: u64 = 0
+    if kind == s.last_kind && hang == s.last_hang {
+        while same < line.len() && same < s.last_line.len() && line.byte(same) == s.last_line.byte(same) { same += 1 }
+        // A mark can change how words before it look.
+        for k in 0..all.len() {
+            if k >= s.last_look.len() || all[k].a >= same { break }
+            let old = s.last_look[k]
+            if (Span { b: old.b, ..all[k] }) != old { same = all[k].a; break }
+            if all[k].b != old.b && std.num.min(all[k].b, old.b) < same { same = std.num.min(all[k].b, old.b) }
+        }
+    }
+    let at: Vec<u64> = []
+    for k in 0..s.last_cuts.len() {
+        if k + 1 >= s.last_cuts.len() || s.last_cuts[k + 1] > same { break }
+        at.push(s.last_cuts[k])
+    }
+    let from = if at.len() > 0 { at[at.len() - 1] } else { 0 }
+    loop {
+        let to = s.row_end(line, all, from, if from > 0 { full - hang } else { full }, kind, sh)
+        if to >= line.len() { break }
+        at.push(to)
+        from = to
+    }
+    let out = Cuts { at, hang }
+    if ca == AWAY {
+        if s.breaks.len() > 8000 { s.breaks = Map.new() }
+        s.breaks.insert(name, out.clone())
+    }
+    s.last_line = line.clone()
+    s.last_look = move all
+    s.last_cuts = out.at.clone()
+    s.last_kind = kind
+    s.last_hang = hang
+    out
+}
+
+/// The end of the word at `at`, or of the one after it.
+priv fn word_end(line: str, at: u64) -> u64 {
+    let i = at
+    while i < line.len() && line.byte(i) <= 32 { i += 1 }
+    while i < line.len() && line.byte(i) > 32 { i += 1 }
+    i
+}
+
+/// Where the row starting at `from` ends. Goes straight to about the right word, then word by word.
+priv fn App.row_end(s: App, line: str, all: Vec<Span>, from: u64, wide: f32, kind: u8, sh: ui.Window) -> u64 needs { ui.WindowHost } {
+    let size = s.size(kind)
+    // Letters are rarely narrower than a sixth of their size, so this much is always enough to look at.
+    let near = line.len() - from
+    let most = (wide / size * 6.0).to_u64()
+    if (near <= most || all.any({ p => !(p.show is .Text) })) && s.long(line, all, from, line.len(), kind, sh) <= wide { return line.len() }
+    let guess = from + (wide / size * 2.1).to_u64()
+    let end = word_end(line, line.floor_char_boundary(if guess > line.len() { line.len() } else { guess }))
+    while end > from && s.long(line, all, from, end, kind, sh) > wide {
+        // Back over this word and the space before it.
+        while end > from && line.byte(end - 1) > 32 { end -= 1 }
+        while end > from && line.byte(end - 1) <= 32 { end -= 1 }
+    }
+    if end > from {
+        loop {
+            let next = word_end(line, end)
+            if next == end || s.long(line, all, from, next, kind, sh) > wide { break }
+            end = next
+        }
+        while end < line.len() && line.byte(end) <= 32 { end += 1 }
+        return end
+    }
+    // A word wider than the page is cut where it has to be.
+    let cut = from
+    while cut < line.len() {
+        let next = cut + 1
+        while next < line.len() && !line.is_char_boundary(next) { next += 1 }
+        if cut > from && s.long(line, all, from, next, kind, sh) > wide { break }
+        cut = next
+    }
+    cut
+}
+
+pub fn App.x_in(s: App, row: Row, at: u64, sh: ui.Window) -> f32 needs { ui.WindowHost } {
+    if row.kind == PHOTO { return 0.0 }
+    let start = s.set_in(row)
+    if at <= row.a { return start }
+    let line = s.page.text[row.line..row.end]
+    start + s.long(line, looks(line, row), row.a - row.line, at - row.line, row.kind, sh)
+}
+
+/// The letter nearest to a place in a row.
+priv fn App.letter(s: App, row: Row, x: f32, sh: ui.Window) -> u64 needs { ui.WindowHost } {
+    if row.kind == PHOTO { return row.b }
+    let line = s.page.text[row.line..row.end]
+    let all = looks(line, row)
+    let start = s.set_in(row)
+    let best = row.a
+    let gap: f32 = 1000000.0
+    let i = row.a
+    loop {
+        let far = std.f32.abs(start + s.long(line, all, row.a - row.line, i - row.line, row.kind, sh) - x)
+        if far > gap { break best }
+        gap = far
+        best = i
+        if i >= row.b { break best }
+        i = s.page.after(i)
+    }
+}
+
+/// How tall the part of the page in sight is.
+pub fn App.room(s: App) -> f32 { if s.rolls[PAGE].high > 0.0 { s.rolls[PAGE].high } else { s.h - TABS } }
+
+/// The rows of a longer text at some size and width. Each line of it starts a row of its own.
+fn App.cut(s: App, text: str, size: f32, wide: f32, sh: ui.Window) -> Vec<Bit> needs { ui.WindowHost } {
+    let out: Vec<Bit> = []
+    let a: u64 = 0
+    loop {
+        let b = text.find_sub_in(a, text.len(), "\n") ?? text.len()
+        let line = text[a..b]
+        let all = spans(line, 0, AWAY, AWAY)
+        let from: u64 = 0
+        loop {
+            // Measured at the size of the page's own words, which come out alike at any other.
+            let to = if line.len() == 0 { 0 } else { s.row_end(line, all, from, wide * s.size(0) / size, 0, sh) }
+            out.push(Bit { a: a + from, b: a + to, from: a, end: b })
+            if to >= line.len() { break }
+            from = to
+        }
+        if b >= text.len() { break }
+        a = b + 1
+    }
+    out
+}
+
+/// Gets the lines under a note ready to be drawn.
+fn App.cut_hits(s: App, mut all: Vec<Hit>, wide: f32, sh: ui.Window) needs { ui.WindowHost } {
+    for i in 0..all.len() {
+        if i >= 400 || all[i].wide == wide { break }
+        let shown = all[i].line.lines().map({ l => plain(l) })
+        let shown = std.text.join(shown, "\n")
+        all[i].rows = s.cut(shown, 16.0 * s.unit, wide, sh)
+        all[i].shown = shown
+        all[i].wide = wide
+    }
+}
+
+/// Works out rows, caret and selection. Everything that needs measuring happens here, before drawing.
+pub fn App.settle(mut s: App, sh: ui.Window) needs { ui.WindowHost } {
+    s.deal(sh)
+    if !(s.view is .Note(_)) { return }
+    let width = s.words_w(s.pane_w())
+    if width != s.width { s.width = width; s.breaks = Map.new(); s.last_cuts = []; s.dirty = true }
+    s.settle_beside(sh)
+    s.lay(sh)
+    if s.mentions.len() > 0 && s.mentions[0].wide != s.width { let all = s.mentions.clone(); s.cut_hits(mut all, width, sh); s.mentions = move all }
+    if s.before.len() > 0 && s.before[0].wide != s.width { let all = s.before.clone(); s.cut_hits(mut all, width, sh); s.before = move all }
+    let part = width * (1.0 - NAMES) - 16.0
+    if s.that.len() > 0 && s.that[0].wide != part { let all = s.that.clone(); s.cut_hits(mut all, part, sh); s.that = move all }
+    if s.press is .Some(p) {
+        let y: f32 = 0.0
+        let i: u64 = 0
+        while i + 1 < s.rows.len() && y + s.rows[i].h < p.y { y += s.rows[i].h; i += 1 }
+        let r = s.rows[i]
+        if r.kind == OPEN && !p.keep && !p.follow && s.head_at(r, p.x) > 0 {
+            s.press = .None
+            s.down = false
+            if s.head_at(r, p.x) == 1 {
+                // Copies the block and leaves the caret where it is.
+                if s.page.fenced(r.line) is .Some(f) && sh.clipboard_write(s.page.text[f.body..f.till]) { s.copied = r.line; s.copied_till = s.now + 1400000000; s.shifted = true }
+                return
+            }
+            s.page.move_to(r.end, false)
+            s.offer = .Some(langs_like("", r.end - info_of(s.page.text[r.line..r.end]).len(), r.end))
+            s.lay(sh)
+            s.find_caret(sh)
+            return
+        }
+        let l = if r.first && !is_code(r.kind) && r.kind != PHOTO { lead(s.page.text[r.line..r.end]) } else { Span { a: 0, b: 0 } }
+        // A press on the box of a to-do checks it, and leaves the caret where it is.
+        if (l.show is .Box | .Ticked) && !p.keep && p.x < r.hang && (r.ca == AWAY || r.ca >= l.b) {
+            let (caret, anchor) = (s.page.caret, s.page.anchor)
+            s.page.replace(r.line + l.a + 3, r.line + l.a + 4, if l.show is .Box { "x" } else { " " }, false)
+            s.page.caret = caret
+            s.page.anchor = anchor
+            s.press = .None
+            s.down = false
+            s.wrote()
+            s.follow = false
+            s.lay(sh)
+            s.find_caret(sh)
+            return
+        }
+        let at = s.letter(r, p.x, sh)
+        s.page.move_to(at, p.keep)
+        if p.twice {
+            s.page.move_to(s.page.word_left(s.page.after(at)), false)
+            let to = s.page.caret
+            while to < s.page.text.len() && s.page.text.byte(to) > 32 { to += 1 }
+            s.page.move_to(to, true)
+        }
+        if p.follow { s.follow_link(at) }
+        s.press = .None
+        s.goal_x = -1.0
+    }
+    s.caret_row = s.row_of(s.page.caret)
+    if s.updown != 0 {
+        s.caret_x = s.x_in(s.rows[s.caret_row], s.page.caret, sh)
+        if s.goal_x < 0.0 { s.goal_x = s.caret_x }
+        let keep = s.updown == 2 || s.updown == -2
+        let to = if s.updown < 0 { if s.caret_row == 0 { 0u64 } else { s.letter(s.rows[s.caret_row - 1], s.goal_x, sh) } } else {
+            if s.caret_row + 1 >= s.rows.len() { s.page.text.len() } else { s.letter(s.rows[s.caret_row + 1], s.goal_x, sh) }
+        }
+        s.page.move_to(to, keep)
+        s.updown = 0
+    }
+    // The caret shows the marks around it, which can move words.
+    s.lay(sh)
+    s.find_caret(sh)
+}
+
+/// Finds the caret, brings it into sight if it should be, and what is selected.
+priv fn App.find_caret(mut s: App, sh: ui.Window) needs { ui.WindowHost } {
+    s.caret_row = s.row_of(s.page.caret)
+    s.caret_x = s.x_in(s.rows[s.caret_row], s.page.caret, sh)
+    if s.follow {
+        s.follow = false
+        // Only as far as it takes, with a little room around the caret.
+        let y = s.page_y[PAGE] + s.down_to(s.caret_row)
+        let h = s.rows[s.caret_row].h
+        let to = s.rolls[PAGE].to
+        for g in s.go { if g.which == PAGE { to = g.to } }
+        if y - 12.0 < to && s.caret_row > 0 { s.go.push(Goal { which: PAGE, to: std.num.max(0.0, y - 40.0), glide: false }) } else if y < to { s.go.push(Goal { which: PAGE, to: 0.0, glide: false }) }
+        if y + h + 12.0 > to + s.room() { s.go.push(Goal { which: PAGE, to: y + h + 40.0 - s.room(), glide: false }) }
+    }
+    s.marks.clear()
+    let (from, to) = s.page.span()
+    if from != to {
+        let y = s.page_y[PAGE] - s.rolls[PAGE].at
+        for i in 0..s.rows.len() {
+            let r = s.rows[i]
+            y += r.h
+            if y < -400.0 { continue }
+            if r.b >= from && r.a < to {
+                let x0 = s.x_in(r, if from > r.a { from } else { r.a }, sh)
+                let x1 = if to > r.b { s.x_in(r, r.b, sh) + 6.0 } else { s.x_in(r, to, sh) }
+                s.marks.push(Mark { row: i, x0, x1 })
+            }
+            if y > s.h + 400.0 { break }
+        }
+    }
+}
+
+/// Puts the text on rows, if it or the place of the caret changed.
+priv fn App.lay(mut s: App, sh: ui.Window) needs { ui.WindowHost } {
+    let (x, y) = s.page.span()
+    if !s.dirty && s.laid_at == (Held { x, y }) { return }
+    s.laid_at = Held { x, y }
+    s.dirty = false
+    s.shifted = true
+    s.count = words(s.page.text)
+    s.rows.clear()
+    s.laid = s.page.text.clone()
+    let fenced = false
+    let ink = Hue {}
+    let a: u64 = 0
+    loop {
+        let b = s.page.line_end(a)
+        let line = s.page.text[a..b].clone()
+        let (ca, cb) = if y >= a && x <= b { (if x > a { x - a } else { 0u64 }, if y < b { y - a } else { b - a }) } else { (AWAY, AWAY) }
+        let fence = is_fence(line, fenced)
+        let photo = if fenced || fence { "" } else { photo_in(line) }
+        if photo.len() > 0 {
+            let p = s.photos.lookup(photo) ?? Photo { id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+            if s.photos.lookup(photo) is .None && !s.wanted.contains(photo) { s.wanted.push(photo) }
+            s.rows.push(Row { a, b, line: a, end: b, ca, cb, kind: PHOTO, first: true, h: if p.w > 0.0 { s.photo_size(p).h + 14.0 * s.unit } else { s.tall_as(0) }, hang: 0.0 })
+        } else {
+            let kind = if fence { if fenced { SHUT } else { OPEN } } else if fenced { CODE } else { row_kind(line) }
+            if fence {
+                fenced = !fenced
+                ink = Hue {}
+                if fenced {
+                    let info = info_of(line)
+                    ink.lang = lang_of(info)
+                    // With no language named it is colored if anything in it looks like code.
+                    if info.trim().len() == 0 {
+                        let i = b + 1
+                        while i < s.page.text.len() {
+                            let to = s.page.line_end(i)
+                            let next = s.page.text[i..to]
+                            if is_fence(next, true) { break }
+                            if codey(next) { ink.lang = GUESS; break }
+                            i = to + 1
+                        }
+                    }
+                }
+            }
+            let own = ink
+            if kind == CODE && ink.lang > 0 { ink.open = dabs(line, ink).1 }
+            let cuts = s.wrap(line, kind, ca, cb, sh)
+            let pad = if kind >= 1 && kind <= 3 && a > 0 { s.size(kind) * 0.45 } else { 0.0 }
+            let row = Row { a, b, line: a, end: b, ca, cb, kind, first: true, h: s.tall_as(kind) + pad, hang: cuts.hang, pad: if kind == OPEN { std.f32.round(10.0 * s.unit) } else { pad }, ink: own }
+            for c in cuts.at {
+                s.rows.push(Row { b: a + c, ..row })
+                row = Row { a: a + c, first: false, h: s.tall_as(kind), pad: 0.0, ..row }
+            }
+            s.rows.push(row)
+        }
+        if b >= s.page.text.len() { break }
+        a = b + 1
+    }
+}
+
+/// What is at a place in the line over a block of code: 1 to copy it, 2 its language, 0 nothing.
+pub fn App.head_at(s: App, r: Row, x: f32) -> u8 {
+    let u = s.unit
+    if x > s.width - 64.0 * u { return 1 }
+    if r.ca == AWAY && x < (lang_name(info_of(s.page.text[r.line..r.end])).len().to_f32() * 7.5 + 28.0) * u { 2 } else { 0 }
+}
+
+/// Whether the pointer is on something to press in the words: that far across them and down.
+pub fn App.pressable(s: App, x: f32, y: f32) -> bool {
+    let down: f32 = 0.0
+    for r in s.rows {
+        if y < down + r.h { return y >= down && r.kind == OPEN && s.head_at(r, x) > 0 }
+        down += r.h
+    }
+    false
+}
+
+/// How far down the words a row starts.
+fn App.down_to(s: App, row: u64) -> f32 {
+    let y: f32 = 0.0
+    for i in 0..s.rows.len() { if i >= row { break }; y += s.rows[i].h }
+    y
+}
+
+priv fn App.row_of(s: App, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = s.rows.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if s.rows[mid].a <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Opens the link at a letter, if there is one.
+priv fn App.follow_link(mut s: App, at: u64) {
+    if s.page.fenced(at) is .Some(_) { return }
+    let from = s.page.line_start(at)
+    let line = s.page.text[from..s.page.line_end(at)].clone()
+    let i = at - from
+    for k in 0..line.len() {
+        if line.byte(k) == '[' && (address(line, k, line.len()) is .Some(to) && i >= k && i <= to.1) { s.site = line[to.0 + 2..to.1 - 1].clone(); return }
+    }
+    for p in pieces(line) {
+        if p.kind is .Page | .Person | .Tag && at >= from + p.a && at <= from + p.b { s.wants = .Some(target(line[p.a..p.b])); return }
+    }
+}
+
+/// How large a photo is shown: as wide as the words at most, and never taller than most of the page.
+pub fn App.photo_size(s: App, p: Photo) -> ui.Size {
+    let k = std.num.min(1.0, std.num.min(s.width / p.w, s.h * 0.7 / p.h))
+    ui.Size { w: p.w * k, h: p.h * k }
+}
+
+/// How wide the part being written in is: half when another note is beside it.
+pub fn App.pane_w(s: App) -> f32 {
+    if s.beside is .None || s.calm || s.narrow() { return s.room_w() }
+    let right = std.f32.round(s.room_w() * s.look.split.to_f32() / 100.0)
+    if s.right { right } else { s.room_w() - right }
+}
+
+/// How wide the other note is.
+pub fn App.other_w(s: App) -> f32 { if s.narrow() { s.room_w() } else { s.room_w() - s.pane_w() } }
+
+/// In a narrow window two notes are one above the other. The one that would be on the right is below.
+pub fn App.stacked(s: App) -> bool { s.narrow() && s.beside is .Some(_) && !s.calm }
+
+/// Where a note's part of the window starts, and how high that is.
+pub fn App.pane_y(s: App, which: u64) -> (f32, f32) {
+    let all = s.h - TABS
+    if !s.stacked() { return (TABS, all) }
+    let half = std.f32.round(all / 2.0)
+    if (which == PAGE) == s.right { (TABS + half, all - half) } else { (TABS, half) }
+}
+
+/// The note beside this one, with everything that goes with being open.
+pub struct Beside {
+    title: str
+    page: Page
+    at: u64
+    rows: Vec<Row> = []
+    laid: str = ""
+    dirty: bool = true
+    width: f32 = 0.0
+    laid_at: Held = Held { x: 0, y: 0 }
+    links: Vec<str> = []
+    mentions: Vec<Hit> = []
+    before: Vec<Hit> = []
+    that: Vec<Hit> = []
+}
+
+/// Makes the note beside the one being written in, and the other way round.
+pub fn App.swap(mut s: App) {
+    let b = match s.beside { .Some(b) => b.clone(), .None => return }
+    s.beside = .Some(Beside { title: s.title(), page: s.page.clone(), at: s.at, rows: s.rows.clone(), laid: s.laid.clone(), dirty: s.dirty, width: s.width, laid_at: s.laid_at, links: s.links.clone(), mentions: s.mentions.clone(), before: s.before.clone(), that: s.that.clone() })
+    s.view = .Note(b.title.clone())
+    s.page = b.page.clone()
+    s.at = b.at
+    s.rows = b.rows.clone()
+    s.laid = b.laid.clone()
+    s.dirty = b.dirty || b.width != s.width
+    s.laid_at = b.laid_at
+    s.links = b.links.clone()
+    s.mentions = b.mentions.clone()
+    s.before = b.before.clone()
+    s.that = b.that.clone()
+    s.marks.clear()
+    s.offer = .None
+    s.follow = false
+    s.goal_x = -1.0
+    // Each keeps its place.
+    let (mine, its) = (s.rolls[PAGE], s.rolls[OTHER])
+    s.rolls[PAGE] = its
+    s.rolls[OTHER] = mine
+    let (y0, y1) = (s.page_y[PAGE], s.page_y[OTHER])
+    s.page_y = [y1, y0]
+}
+
+priv fn App.settle_beside(mut s: App, sh: ui.Window) needs { ui.WindowHost } {
+    if s.turned_over || s.beside is .None { return }
+    let wide = s.words_w(s.other_w())
+    let stale = s.beside is .Some(b) && (b.dirty || b.width != wide || b.rows.len() == 0)
+    if !stale { return }
+    s.turned_over = true
+    let mine = s.dirty
+    let width = s.width
+    let press = s.press
+    s.press = .None
+    s.swap()
+    s.right = !s.right
+    s.dirty = true
+    s.settle(sh)
+    s.swap()
+    s.right = !s.right
+    if s.width != width { s.width = width; s.breaks = Map.new(); s.last_cuts = [] }
+    s.dirty = mine
+    s.press = press
+    s.turned_over = false
+}

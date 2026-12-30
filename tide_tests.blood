@@ -1,0 +1,1055 @@
+namespace tide
+
+test "typing, undo and lists" {
+    let p = Page.of("- milk")
+    p.enter()
+    p.insert("e")
+    p.insert("g")
+    assert p.text == "- milk\n- eg"
+    p.go_back()
+    assert p.text == "- milk\n- "
+    p.go_forward()
+    assert p.text == "- milk\n- eg"
+    p.enter()
+    p.enter()
+    assert p.text == "- milk\n- eg\n"
+}
+
+test "looking for words minds neither case nor accents" {
+    assert holds("Sourdough Bread", "bread") && holds("Sourdough Bread", "sour") && holds("abcabd", "abd") && holds("x", "")
+    assert !holds("Bread", "breads") && !holds("", "a") && !holds("ab", "ba")
+    assert holds("Caf\u{c9} in Z\u{dc}RICH", "caf\u{e9}") && holds("Caf\u{c9} in Z\u{dc}RICH", "rich") && !holds("Cafe", "caf\u{e9}")
+    assert is_key("Garden", "garden") && !is_key("Gardens", "garden") && !is_key("Harden", "garden")
+}
+
+test "letters longer than a byte stay whole" {
+    let p = Page.of("né")
+    p.backspace()
+    assert p.text == "n"
+    p.insert("é")
+    p.move_to(2, false)
+    assert p.caret == 1
+    p.delete()
+    assert p.text == "n"
+}
+
+test "a selection is replaced" {
+    let p = Page.of("one two")
+    p.move_to(p.word_left(p.caret), true)
+    assert p.selected() == "two"
+    p.insert("2")
+    assert p.text == "one 2" && words(p.text) == 2
+    assert words("- one\n- [ ] two \u{2014} **\u{e9}t\u{e9}** [[a b]]\n---\n") == 5
+}
+
+/// The real app with no window: input goes in as it would from Windows.
+struct Bench { s: App, sh: ui.Window, w: ui.Scene<Msg> }
+
+fn Bench.of(files: [(str, str)]) -> Bench needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, Desk } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/v/Mine/pages")?
+    for (path, text) in files {
+        std.sys.Fs.make_dir_all(std.path.parent("/v/Mine/$path") ?? "/v")?
+        std.sys.write_text("/v/Mine/$path", text)?
+    }
+    let s = App.start("/v")
+    let sh = ui.Window.open(s.w, s.h, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless)
+    let w = ui.Scene.open<Msg>(1024, s.w, s.h)
+    let b = Bench { s: move s, sh: move sh, w: move w }
+    b.turn()
+    b.give(.Focus { id: page_id() })
+    b
+}
+
+/// Presses at one place, moves in a few steps, and lets go at another.
+fn Bench.drag(mut b: Bench, x0: f32, y0: f32, x1: f32, y1: f32) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, Desk } {
+    b.give(.Move { x: x0, y: y0 })
+    b.give(.Down { x: x0, y: y0 })
+    for i in 1..6u64 {
+        let k = i.to_f32() / 5.0
+        b.give(.Move { x: x0 + (x1 - x0) * k, y: y0 + (y1 - y0) * k })
+        let _ = b.s.aim(b.w)
+        b.w.invalidate()
+        b.turn()
+    }
+    b.give(.Up { x: x1, y: y1 })
+    b.pass()
+}
+
+/// Like the program's own loop after each event.
+fn Bench.pass(mut b: Bench) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, Desk } {
+    b.s.fade = [1.0, 1.0]
+    let _ = b.s.arrive()
+    let naming = b.s.naming
+    b.s.work()
+    b.w.invalidate()
+    if b.s.naming && !naming { b.w.input_with(mut b.s, .Focus { id: b.s.name_id() }, draw, on) }
+    b.turn()
+    if b.s.over_again(mut b.w) { b.w.invalidate(); b.turn() }
+}
+
+/// Sends a message as pressing something would.
+fn Bench.tell(mut b: Bench, move msg: Msg) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, Desk } {
+    let _ = on(mut b.s, move msg, ui.Cmds.new<Msg>())
+    b.w.invalidate()
+    b.pass()
+}
+
+fn Bench.turn(mut b: Bench) needs { ui.WindowHost } {
+    // The second time with everything where the first one put it.
+    for _ in 0..2u64 {
+        b.s.settle(b.sh)
+        let _ = b.s.roll(mut b.w)
+        b.w.invalidate()
+        let _ = b.w.step_host_with(b.s, mut b.sh, draw)
+        let _ = b.s.roll(mut b.w)
+    }
+}
+
+/// Presses a place on the page, or on the note beside it.
+fn Bench.press(mut b: Bench, id: ui.Id, x: f32, y: f32) needs { ui.WindowHost } {
+    let r = b.w.rect_of(id) ?? ui.Rect.zero()
+    b.click(r.x + x, r.y + y)
+}
+
+fn Bench.give(mut b: Bench, input: ui.Input) needs { ui.WindowHost } {
+    b.w.input_with(mut b.s, input, draw, on)
+    b.turn()
+}
+
+/// Presses the middle of something, and does what the program's loop does after each half of it.
+fn Bench.click_on(mut b: Bench, id: ui.Id) -> bool needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, Desk } {
+    let r = match b.w.rect_of(id) { .Some(r) => r, .None => return false }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    b.give(.Move { x, y })
+    b.pass()
+    b.give(.Down { x, y })
+    b.pass()
+    b.give(.Up { x, y })
+    b.pass()
+    true
+}
+
+fn Bench.click(mut b: Bench, x: f32, y: f32) needs { ui.WindowHost } {
+    b.give(.Down { x, y })
+    b.give(.Up { x, y })
+}
+
+test "the whole app: typing, clicking, arrows, undo" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([])?
+        assert b.sh.is_open()
+        b.give(.Commit { text: "Hello" })
+        b.give(.Key { key: .Space })
+        b.give(.Commit { text: "there" })
+        b.give(.Key { key: .Enter })
+        b.give(.Commit { text: "second" })
+        assert b.s.page.text == "Hello there\nsecond"
+        assert b.s.rows.len() == 2
+        b.give(.Key { key: .Up })
+        b.give(.Key { key: .Home })
+        assert b.s.page.caret == 0
+        b.give(.Key { key: .Right, mods: ui.Mods { cmd: true, shift: true } })
+        assert b.s.page.selected() == "Hello "
+        assert b.s.marks.len() == 1
+        b.give(.Key { key: .Backspace })
+        assert b.s.page.text == "there\nsecond"
+        b.give(.Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+        assert b.s.page.text == "Hello there\nsecond"
+        // At the far right of the second line.
+        b.press(page_id(), 500.0, 40.0)
+        assert b.s.page.caret == b.s.page.text.len()
+        b.press(page_id(), 0.0, 10.0)
+        assert b.s.page.caret == 0
+        b.sh.close()
+    }
+}
+
+test "the whole app: a long paragraph wraps and loses nothing" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([])?
+        for _ in 0..60 { b.give(.Commit { text: "wörter und mehr " }) }
+        assert b.s.rows.len() > 2
+        let all = ""
+        for r in b.s.rows {
+            all.push(b.s.page.text[r.a..r.b])
+            assert b.s.x_in(r, r.b, b.sh) < b.s.width + 8.0
+        }
+        assert all == b.s.page.text
+        b.sh.close()
+    }
+}
+
+test "the whole app: a new note, its name, and back to today" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([])?
+        let today = b.s.today.clone()
+        b.give(.Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true } })
+        // It opens to be written in, named by when it was made. Its name is pressed to give it another.
+        assert b.s.title().starts_with("Note 2") && b.s.title().len() == 24 && !b.s.naming
+        b.pass()
+        let made = b.s.title()
+        let high = b.w.rect_of(page_id()) ?? ui.Rect.zero()
+        assert b.click_on(title_id())
+        assert b.s.naming && b.s.name.value == ""
+        // Nothing moves when the box for its name comes and goes.
+        let now = b.w.rect_of(page_id()) ?? ui.Rect.zero()
+        let field = b.w.rect_of(b.s.name_id()) ?? ui.Rect.zero()
+        assert std.f32.abs(field.x - high.x) < 0.6 && field.w > 300.0
+        assert std.f32.abs(now.y - high.y) < 0.6
+        b.give(.Key { key: .Escape })
+        b.pass()
+        assert !b.s.naming && b.s.title() == made && !std.sys.Fs.exists("/v/Mine/pages/$made.md")?
+        assert b.click_on(title_id())
+        b.give(.Commit { text: "Ideas" })
+        assert b.s.name.value == "Ideas"
+        b.give(.Key { key: .Enter })
+        b.pass()
+        assert b.s.title() == "Ideas" && !b.s.naming && b.s.trouble == ""
+        assert std.sys.Fs.exists("/v/Mine/pages/Ideas.md")?
+        b.give(.Commit { text: "one [[Garden]]" })
+        assert b.s.page.text == "one [[Garden]]" && b.s.links == ["Garden"]
+        b.give(.Key { key: .Char { ch: 'j' }, mods: ui.Mods { cmd: true } })
+        assert b.s.title() == today
+        b.tell(.Go(.Note("garden")))
+        assert b.s.title() == "Garden" && b.s.mentions.len() == 1
+        b.give(.Key { key: .Left, mods: ui.Mods { opt: true } })
+        assert b.s.title() == today
+        b.s.keep()
+        assert std.sys.Fs.read_text("/v/Mine/pages/Ideas.md")? == "one [[Garden]]"
+        b.sh.close()
+    }
+}
+
+test "the whole app: tabs keep their place" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "aaa"), ("pages/B.md", "bbb")])?
+        b.tell(.Go(.Note("A")))
+        b.give(.Key { key: .Home })
+        b.tell(.InTab(.Note("B")))
+        assert b.s.tabs.len() == 2 && b.s.title() == "B"
+        b.tell(.Tab(0))
+        assert b.s.title() == "A" && b.s.page.caret == 0
+        b.tell(.Shut(0))
+        assert b.s.tabs.len() == 1 && b.s.title() == "B"
+        b.tell(.Shut(0))
+        assert b.s.tabs.len() == 1
+        b.sh.close()
+    }
+}
+
+test "the whole app: every page draws, and the menu does what it says" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("days/2025-01-02.md", "[[A]] **bold** @mom"), ("pages/School/A.md", "# Hi\n- [ ] do"), ("pages/B.md", "see [[A]]"), ("pinned.txt", "B\n")])?
+        for theme in THEMES {
+            b.tell(.Theme(theme.clone()))
+            for v in [View.Browse, View.Atlas, View.Settings, View.Vaults, View.Export, View.Cloud, View.Folder("School"), View.Past("A"), View.Note("A"), View.Note("2025-01-02")] { b.tell(.Go(v.clone())) }
+        }
+        for n in 0..5u64 { b.tell(.Kind(n)); b.tell(.Order(n % 3)); b.tell(.Go(.Browse)) }
+        b.tell(.Turn("School"))
+        b.tell(.Go(.Note("A")))
+        b.tell(.Ask(Menu { what: View.Note("A"), x: 5000.0, y: 5000.0 }))
+        b.tell(.Moving)
+        b.tell(.Do(.Move { what: View.Note("A"), into: "" }))
+        assert std.sys.Fs.exists("/v/Mine/pages/A.md")? && b.s.menu is .None
+        b.tell(.Do(.Rename { from: "A", to: "Alpha" }))
+        assert b.s.title() == "Alpha" && std.sys.Fs.read_text("/v/Mine/pages/B.md")? == "see [[Alpha]]"
+        assert b.s.mentions.len() == 2
+        b.tell(.Do(.Delete(View.Note("Alpha"))))
+        assert b.s.title() != "Alpha" && !std.sys.Fs.exists("/v/Mine/pages/Alpha.md")?
+        b.tell(.Do(.NewFolder("")))
+        assert b.s.view == View.Folder("New folder") && b.s.naming
+        assert b.s.trouble == ""
+        b.sh.close()
+    }
+}
+
+test "the whole app: what another program writes shows up, unless words here are not saved yet" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "old")])?
+        b.tell(.Go(.Note("A")))
+        std.sys.write_text("/v/Mine/pages/A.md", "from the laptop")?
+        std.sys.Fs.set_times("/v/Mine/pages/A.md", .Omit, .At { value: std.time.Timestamp { ns: 111 } })?
+        std.sys.write_text("/v/Mine/pages/New.md", "hi [[A]]")?
+        b.s.now = 9000000000
+        b.s.outside()
+        b.turn()
+        assert b.s.page.text == "from the laptop" && b.s.mentions.len() == 1
+        b.give(.Commit { text: "!" })
+        std.sys.write_text("/v/Mine/pages/A.md", "again")?
+        b.s.now = 19000000000
+        b.s.outside()
+        assert b.s.page.text == "fro!m the laptop"
+        b.s.keep()
+        assert std.sys.Fs.read_text("/v/Mine/pages/A.md")? == "fro!m the laptop" && b.s.trouble.contains("somewhere else")
+        b.sh.close()
+    }
+}
+
+test "bold, headings and to-dos" {
+    let p = Page.of("one two")
+    p.move_to(4, false)
+    p.move_to(7, true)
+    p.wrap("**")
+    assert p.text == "one **two**" && p.selected() == "two"
+    p.wrap("**")
+    assert p.text == "one two"
+    p.head(2)
+    assert p.text == "## one two"
+    p.head(1)
+    assert p.text == "# one two"
+    p.head(1)
+    assert p.text == "one two"
+    p.check()
+    assert p.text == "- [ ] one two"
+    p.check()
+    assert p.text == "- [x] one two"
+    let whole = ""
+    for x in spans("a **b** [[c]] ** d", 0, AWAY, AWAY) { whole.push("a **b** [[c]] ** d"[x.a..x.b]) }
+    assert whole == "a **b** [[c]] ** d"
+}
+
+test "the whole app: wrapping after an edit is the same as wrapping afresh" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([])?
+        let bits = ["word ", "é", "averyveryverylongoneindeed", " ", "ii", "WWWW ", "  ", "mm mm mm ", "**", "*", "~~", "`", "[[a b]]", "_", "[x](http://y) ", "- "]
+        let line = ""
+        let seed: u64 = 7
+        for n in 0..500 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let at = line.floor_char_boundary(if line.len() == 0 { 0 } else { (seed / 7) % (line.len() + 1) })
+            let bit = bits[(seed / 1000) % bits.len()]
+            let next = line[0..at].clone()
+            if n % 9 != 8 { next.push(bit); next.push(line[at..line.len()]) }
+            line = move next
+            let quick = b.s.wrap(line, 0, AWAY, AWAY, b.sh).at
+            b.s.breaks = Map.new()
+            b.s.last_cuts = []
+            let fresh = b.s.wrap(line, 0, AWAY, AWAY, b.sh).at
+            assert quick == fresh
+            let from: u64 = 0
+            for c in fresh {
+                assert c > from
+                let words = from + line[from..c].trim_end().len()
+                assert b.s.long(line, spans(line, 0, AWAY, AWAY), from, words, 0, b.sh) <= b.s.width
+                from = c
+            }
+        }
+        b.sh.close()
+    }
+}
+
+test "days in the calendar" {
+    let d = date_of("2028-02-29") ?? std.time.civil_from_days(0)
+    assert day_name(d) == "2028-02-29"
+    assert day_name(first_of(d)) == "2028-02-01"
+    assert day_name(std.time.civil_from_days(0)) == "1970-01-01" && weekday0(std.time.civil_from_days(0)) == 4
+    assert date_of("Bread") is .None
+}
+
+test "notes without a title go by their first words on the map" {
+    assert opening_words("\n---\n# Call the [[landlord]] about rent\nmore") == "Call the landlord\u{2026}"
+    assert opening_words("- [ ] **eggs**") == "eggs" && opening_words(" \n---\n") == ""
+    assert opening_words("https://example.com/a/very/long/way") == "https://example.com\u{2026}"
+    assert opening_words("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9} \u{e9}\u{e9}\u{e9}\u{e9}\u{e9} \u{e9}\u{e9}\u{e9}\u{e9}\u{e9} \u{e9}\u{e9}\u{e9}\u{e9}\u{e9}") == "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9} \u{e9}\u{e9}\u{e9}\u{e9}\u{e9} \u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{2026}"
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/Note 2026-12-30 16.23.09.md", "buy oats [[Garden]]"), ("pages/Untitled.md", ""), ("pages/Garden.md", "beds"), ("pages/Note to self.md", "[[Garden]] [[Untitled]]")])?
+        let m = Web {}
+        m.rebuild(b.s.vault)
+        let t = theme_of("Deep")
+        for _ in 0..600u64 { m.frame(0.016, 900.0, 700.0, t, 15.0) }
+        let seen: u64 = 0
+        for i in 0..m.dots.len() {
+            let d = m.dots[i]
+            let there = m.names.any({ n => n.i == i })
+            if d.title.starts_with("Note 2026") { assert d.name == "buy oats Garden" && d.quiet && !d.blank; seen += 1 }
+            if d.title == "Untitled" { assert d.blank && !there; m.over = .Some(i); seen += 1 }
+            if d.title == "Garden" || d.title == "Note to self" { assert d.name == d.title && !d.quiet && there; seen += 1 }
+        }
+        assert seen == 4
+        let i = m.over ?? 0
+        for _ in 0..60u64 { m.label(0.016, t, 15.0) }
+        assert m.names.any({ n => n.i == i && n.color == t.lit })
+        b.sh.close()
+    }
+}
+
+test "the map: links pull together, it settles, and a throw, a carry and a click do what they should" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("days/2025-01-02.md", "[[A]] and [[B]]"), ("days/2025-01-05.md", "[[A]] [[B]] @mom"), ("days/2025-02-01.md", "[[C]] #far")])?
+        b.tell(.Go(.Atlas))
+        let m = Web {}
+        m.rebuild(b.s.vault)
+        assert m.dots.len() == 5 && m.ties.len() == 4 && m.last - m.first == 30
+        let t = theme_of("Deep")
+        for _ in 0..1500u64 { m.frame(0.016, 900.0, 700.0, t, 15.0) }
+        assert m.heat <= 0.02 && !m.alive() && m.inks.len() > 5 && m.names.len() > 0
+        for d in m.dots { assert d.at.x > -400.0 && d.at.x < 400.0 }
+        // Throwing turns it, and it keeps turning for a while after.
+        let yaw = m.yaw
+        m.point(5.0, 5.0)
+        m.down(5.0, 5.0)
+        for i in 1..6u64 { m.point(5.0 + i.to_f32() * 20.0, 5.0); m.frame(0.016, 900.0, 700.0, t, 15.0) }
+        assert m.up() is .None
+        assert m.yaw < yaw
+        let then = m.yaw
+        for _ in 0..20u64 { m.frame(0.016, 900.0, 700.0, t, 15.0) }
+        assert m.yaw < then - 0.1
+        // A click on a dot opens it, a drag carries it.
+        let s = m.spots[0]
+        m.point(s.x, s.y)
+        m.frame(0.016, 900.0, 700.0, t, 15.0)
+        let at = m.over ?? 99
+        assert at < 5
+        m.down(s.x, s.y)
+        assert m.up() is .Some(name) && name == m.dots[at].title
+        let was = m.dots[at].at
+        m.down(s.x, s.y)
+        for i in 1..30u64 { m.point(s.x + i.to_f32() * 6.0, s.y); m.frame(0.016, 900.0, 700.0, t, 15.0) }
+        assert hypot(m.dots[at].at.x - was.x, m.dots[at].at.z - was.z) > 15.0
+        assert m.up() is .None
+        // Before anything was written, nothing shows.
+        m.now = m.first - 1
+        m.frame(0.016, 900.0, 700.0, t, 15.0)
+        assert m.inks.len() == 0
+        b.sh.close()
+    }
+}
+
+test "the whole app: two notes side by side" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "aaa"), ("pages/B.md", "bbb [[A]]")])?
+        b.tell(.Go(.Note("A")))
+        b.tell(.Beside(.Note("B")))
+        assert b.s.title() == "A" && (b.s.beside is .Some(x) && x.title == "B" && x.rows.len() == 1)
+        // A press in the other half writes there.
+        b.press(beside_id(), 4.0, 10.0)
+        assert b.s.title() == "B" && b.s.right && (b.s.beside is .Some(x) && x.title == "A")
+        b.give(.Commit { text: "!" })
+        assert b.s.page.text.contains("!") && b.s.page.text.len() == 10
+        b.tell(.Do(.Rename { from: "A", to: "Alpha" }))
+        assert b.s.beside is .Some(x) && x.title == "Alpha"
+        assert b.s.page.text.contains("[[Alpha]]")
+        b.tell(.Do(.Delete(View.Note("Alpha"))))
+        assert b.s.beside is .None && b.s.title() == "B"
+        b.sh.close()
+    }
+}
+
+test "the whole app: menus while writing" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/Garden.md", "x"), ("days/2025-01-01.md", "#gardening @Greta")])?
+        for c in ["s", "e", "e", " ", "[", "[", "g", "a"] { b.give(.Commit { text: c.clone() }) }
+        assert b.s.offer is .Some(o) && o.items.len() == 1 && o.items[0].label == "Garden"
+        b.give(.Key { key: .Down })
+        b.give(.Key { key: .Enter })
+        assert b.s.page.text == "see [[Garden]]" && b.s.offer is .None
+        // Enter after a tag that was not picked is only a new line.
+        for c in [" ", "#", "g", "a"] { b.give(.Commit { text: c.clone() }) }
+        assert b.s.offer is .Some(_)
+        b.give(.Key { key: .Enter })
+        assert b.s.page.text == "see [[Garden]] #ga\n"
+        for c in ["/", "t", "o"] { b.give(.Commit { text: c.clone() }) }
+        assert b.s.offer is .Some(o) && o.blocks && o.items[0].label == "To-do"
+        b.give(.Key { key: .Enter })
+        assert b.s.page.text == "see [[Garden]] #ga\n- [ ] "
+        b.give(.Commit { text: "milk" })
+        b.give(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        b.tell(.Mark("**"))
+        assert b.s.page.text.starts_with("**see") && b.s.page.text.ends_with("milk**")
+        b.sh.close()
+    }
+}
+
+test "the whole app: dragging a note into a folder and a tab past another" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "aaa"), ("pages/School/B.md", "bbb")])?
+        let list = b.s.roll_id(LIST)
+        let from = b.w.rect_of(list.child("note A")) ?? ui.Rect.zero()
+        let to = b.w.rect_of(list.child("dir School")) ?? ui.Rect.zero()
+        assert from.w > 50.0 && to.w > 50.0
+        b.drag(from.x + 20.0, from.y + 8.0, to.x + 40.0, to.y + 8.0)
+        assert std.sys.Fs.exists("/v/Mine/pages/School/A.md")? && b.s.carry is .None && b.s.trouble == ""
+        b.tell(.InTab(.Note("A")))
+        b.tell(.InTab(.Browse))
+        let tabs = ui.key("root").child("body").child("main").child("tabs")
+        let last = b.w.rect_of(b.s.tab_id(2)) ?? ui.Rect.zero()
+        let first = b.w.rect_of(b.s.tab_id(0)) ?? ui.Rect.zero()
+        b.drag(last.x + 12.0, last.y + 8.0, first.x + 12.0, first.y + 8.0)
+        assert b.s.tabs[0].view is .Browse && b.s.tab == 0 && b.s.tabs[2].view == View.Note("A")
+        b.sh.close()
+    }
+}
+
+test "the whole app: a note or a tab dropped on the words opens on the right" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "aaa"), ("pages/B.md", "bbb"), ("pages/C.md", "ccc")])?
+        let list = b.s.roll_id(LIST)
+        let bar = ui.key("root").child("body").child("main").child("tabs")
+        b.tell(.Go(.Note("A")))
+        let from = b.w.rect_of(list.child("note B")) ?? ui.Rect.zero()
+        b.drag(from.x + 20.0, from.y + 8.0, 800.0, 400.0)
+        assert b.s.title() == "A" && b.s.beside is .Some(x) && x.title == "B"
+        assert b.s.carry is .None && std.sys.Fs.exists("/v/Mine/pages/B.md")?
+        // They change places and back, and each keeps its own words.
+        let panes = ui.key("root").child("body").child("main").child("panes")
+        assert b.click_on(panes.child("beside").child("sheet").child("top").child("line").child("tools").child("flip"))
+        let (left, right) = (b.w.rect_of(panes.child("beside")) ?? ui.Rect.zero(), b.w.rect_of(panes.child("note")) ?? ui.Rect.zero())
+        assert left.x < right.x && b.s.title() == "A" && b.s.page.text == "aaa"
+        b.give(.Commit { text: "+" })
+        assert b.click_on(panes.child("note").child("sheet").child("top").child("line").child("tools").child("flip"))
+        assert !b.s.right && b.s.title() == "A" && b.s.page.text.contains("+") && b.s.beside is .Some(w) && w.title == "B" && w.page.text == "bbb"
+        // Written in on the right, that is still the one replaced.
+        b.press(ui.key("root").child("body").child("main").child("panes").child("beside").child("sheet").child("page"), 30.0, 10.0)
+        assert b.s.right && b.s.title() == "B"
+        let next = b.w.rect_of(list.child("note C")) ?? ui.Rect.zero()
+        b.drag(next.x + 20.0, next.y + 8.0, 800.0, 400.0)
+        assert b.s.title() == "A" && !b.s.right && b.s.beside is .Some(y) && y.title == "C"
+        // The open tab goes to the right, and the other one takes its place.
+        b.tell(.CloseBeside)
+        b.tell(.InTab(.Note("B")))
+        let tab = b.w.rect_of(b.s.tab_id(1)) ?? ui.Rect.zero()
+        b.drag(tab.x + 12.0, tab.y + 8.0, 800.0, 400.0)
+        assert b.s.title() == "A" && b.s.beside is .Some(z) && z.title == "B" && b.s.tabs.len() == 2
+        // Not over a page that is not a note.
+        b.tell(.CloseBeside)
+        b.tell(.Go(.Settings))
+        b.drag(from.x + 20.0, from.y + 8.0, 800.0, 400.0)
+        assert b.s.view is .Settings && b.s.beside is .None
+        b.sh.close()
+    }
+}
+
+test "the whole app: a dragged tab moves with the pointer and the others make room" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "aaa"), ("pages/B.md", "bbb")])?
+        b.tell(.InTab(.Note("A")))
+        b.tell(.InTab(.Note("B")))
+        let ids = [b.s.tab_id(0), b.s.tab_id(1), b.s.tab_id(2)]
+        let (one, two) = (b.w.rect_of(ids[0]) ?? ui.Rect.zero(), b.w.rect_of(ids[1]) ?? ui.Rect.zero())
+        let step = two.x - one.x
+        assert step > 80.0
+        b.give(.Move { x: one.x + 20.0, y: one.y + 9.0 })
+        b.give(.Down { x: one.x + 20.0, y: one.y + 9.0 })
+        for i in 1..9u64 {
+            b.give(.Move { x: one.x + 20.0 + step * 0.1 * i.to_f32(), y: one.y + 9.0 })
+            if b.s.aim(b.w) { b.w.invalidate() }
+            b.turn()
+        }
+        let held = b.w.rect_of(ids[0]) ?? ui.Rect.zero()
+        assert std.f32.abs(held.x - one.x - step * 0.8) < 1.5
+        assert b.s.carry is .Some(c) && c.lane && c.into is .Some(to) && to == "1"
+        // Nothing has changed places until it is let go of.
+        assert b.s.tabs[0].view is .Note(t) && t == b.s.today
+        // Far past the last one it stays in the bar.
+        b.give(.Move { x: one.x + 900.0, y: one.y + 9.0 })
+        let far = b.w.rect_of(ids[0]) ?? ui.Rect.zero()
+        assert std.f32.abs(far.x - one.x - step * 2.0) < 1.5
+        // Pulled down over the page, it is lit once and stays so.
+        b.give(.Move { x: 700.0, y: 400.0 })
+        assert b.s.aim(b.w) && b.s.carry is .Some(d) && d.half && !d.lane
+        let rev = b.s.rev
+        for i in 0..12u64 {
+            b.give(.Move { x: 700.0 + i.to_f32() * 9.0, y: 400.0 + i.to_f32() * 5.0 })
+            assert b.s.carry is .Some(e) && e.half
+            assert !b.s.aim(b.w) && b.s.rev == rev
+        }
+        b.sh.close()
+    }
+}
+
+test "the whole app: a day without an entry shows the notes made on it" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/Bread.md", "Flour and water"), ("made.txt", "2026-12-19 Bread\n")])?
+        assert b.s.vault.made_on.contains("2026-12-19") && b.s.that.len() == 0
+        b.tell(.Go(.Note("2026-12-19")))
+        assert b.s.that.len() == 1 && b.s.that[0].rows.len() == 1
+        let sheet = main_id().child("panes").child("note").child("sheet")
+        let page = b.w.rect_of(sheet.child("page")) ?? ui.Rect.zero()
+        assert page.h < 120.0
+        // Near the top, where it is seen, and a press opens it.
+        b.click(page.x + 30.0, page.y + page.h + 36.0 + 24.7 + 10.0 + 15.0)
+        assert b.s.title() == "Bread"
+        // One written now shows on today's page as soon as it is saved.
+        b.give(.Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true } })
+        assert b.click_on(title_id())
+        b.give(.Commit { text: "Ideas" })
+        b.give(.Key { key: .Enter })
+        b.pass()
+        b.tell(.Go(.Note(b.s.today.clone())))
+        assert b.s.that.len() == 1 && b.s.that[0].title == "Ideas" && b.s.vault.made_on.contains(b.s.today)
+        b.sh.close()
+    }
+}
+
+test "the map has its line of days even with one day written" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("days/2026-12-28.md", "Saw @Sam about [[Bread]]."), ("pages/Bread.md", "flour")])?
+        b.tell(.Go(.Atlas))
+        assert b.s.web.last - b.s.web.first == 6 && b.s.web.now == b.s.web.last
+        let bar = b.w.rect_of(main_id().child("atlas").child("bottom").child("time").child("bar")) ?? ui.Rect.zero()
+        assert bar.w > 200.0 && bar.y > 600.0 && bar.y + bar.h < b.s.h
+        b.click(bar.x + 7.0, bar.y + bar.h / 2.0)
+        assert b.s.web.now == b.s.web.first
+        b.sh.close()
+    }
+}
+
+test "the whole app: photos, focus mode, months and vaults" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/School/A.md", "one")])?
+        b.tell(.Go(.Note("A")))
+        let pic = image.png_encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] })?
+        b.s.put_photo("png", pic)?
+        b.turn()
+        assert b.s.page.text.contains("](../../photos/") && b.s.wanted.len() == 1
+        assert b.s.develop(mut b.sh)
+        b.w.invalidate()
+        b.turn()
+        // It goes as a whole with one press.
+        b.give(.Key { key: .Backspace })
+        b.give(.Key { key: .Backspace })
+        assert b.s.page.text == "one\n"
+        b.tell(.Calm)
+        assert b.s.folded && b.s.calm
+        b.tell(.Quit)
+        assert !b.s.folded && !b.s.calm
+        // The sidebar slides, and everything beside it goes along.
+        for _ in 0..8u64 { let _ = b.s.flows(0.05) }
+        let full = b.s.room_w()
+        b.tell(.Fold)
+        let _ = b.s.flows(0.05)
+        b.turn()
+        let half = b.s.room_w()
+        assert half > full && half < b.s.w
+        assert b.w.rect_of(ui.key("root").child("body").child("main")) is .Some(r) && (r.x - b.s.side_w()).abs() < 0.6 && (r.w - half).abs() < 0.6
+        assert b.w.rect_of(ui.key("root").child("body").child("side")) is .Some(r) && (r.x + r.w - b.s.side_w()).abs() < 0.6
+        b.tell(.Fold)
+        let _ = b.s.flows(0.0)
+        assert (b.s.room_w() - half).abs() < 1.1
+        for _ in 0..8u64 { let _ = b.s.flows(0.05); b.w.invalidate(); b.turn() }
+        assert b.s.room_w() == full && b.s.slide == 1.0
+        // Back from the taskbar, only the sidebar moves.
+        b.s.lowered(true)
+        let _ = b.s.flows(0.05)
+        b.w.invalidate()
+        b.turn()
+        assert b.w.rect_of(ui.key("root").child("body").child("side")) is .Some(r) && (r.x + r.w).abs() < 0.6
+        assert b.w.rect_of(ui.key("root").child("body").child("main")) is .Some(r) && (r.x - b.s.side_w()).abs() < 0.6
+        b.s.lowered(false)
+        for _ in 0..8u64 { let _ = b.s.flows(0.05); b.w.invalidate(); b.turn() }
+        assert b.w.rect_of(ui.key("root").child("body").child("side")) is .Some(r) && r.x.abs() < 0.6
+        let month = b.s.month
+        b.tell(.Month(-1))
+        assert b.s.flow == 0.0 && std.time.days_from_civil(b.s.month) < std.time.days_from_civil(month)
+        for _ in 0..21u64 { let _ = b.s.flows(0.05); b.w.invalidate(); b.turn() }
+        assert b.s.flow == 1.0
+        b.tell(.Span(1))
+        b.tell(.Span(2))
+        b.tell(.Month(1))
+        assert b.s.month.year == month.year + 12 || b.s.month.year == month.year + 11
+        b.tell(.ThisMonth)
+        assert same_day(b.s.month, month) && b.s.span == 0
+        b.tell(.Go(.Vaults))
+        b.tell(.Do(.Enter("Work")))
+        assert leaf(b.s.vault.dir) == "Work" && b.s.vault.notes.len() <= 1
+        b.tell(.Do(.RenameVault { from: "Work", to: "Office" }))
+        assert leaf(b.s.vault.dir) == "Office" && b.s.trouble == ""
+        for v in [View.Export, View.Cloud, View.Vaults] { b.tell(.Go(v.clone())) }
+        b.sh.close()
+    }
+}
+
+test "every export holds every note" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/v/pages")?
+        std.sys.Fs.make_dir_all("/v/days")?
+        std.sys.Fs.make_dir_all("/v/photos")?
+        std.sys.Fs.write("/v/photos/a.png", [104, 105])?
+        std.sys.write_text("/v/days/2026-12-28.md", "Said \"hi\" to @mom <b> & [[Candy Shop]]\n\n#idea é\tend")?
+        std.sys.write_text("/v/pages/Candy Shop.md", "# Plan\nwicks\n---\n- [x] done\n\n![](../photos/a.png)\n\n[x](javascript:no)")?
+        std.sys.write_text("/v/pages/Empty.md", "  ")?
+        std.sys.Fs.make_dir_all("/v/pages/Work/Old")?
+        std.sys.write_text("/v/pages/Work/Old/Deep.md", "in")?
+        std.sys.write_text("/v/made.txt", "2024-05-06 Candy Shop\n2024-05-07 Empty\n2023-01-02 Deep\n")?
+        let v = Vault.load("/v")
+        for f in 0..4u64 { let (_, n) = export(v, f, "now")?; assert n == 3 }
+        let one = std.sys.Fs.read_text("/v/exports/Tide (Blood) now.md")?
+        assert one.starts_with("# Monday, December 28, 2026\n\nSaid") && one.contains("# Candy Shop\n\n# Plan")
+        let page = std.sys.Fs.read_text("/v/exports/Tide (Blood) now.html")?
+        for part in ["<h3>Plan</h3>", "<strong>@mom</strong>", "&lt;b&gt; &amp; <strong>Candy Shop</strong>", "data:image/png;base64,aGk=", "<hr />", "checked"] { assert page.contains(part) }
+        assert !page.contains("javascript:")
+        let json = std.sys.Fs.read_text("/v/exports/Tide (Blood) now.json")?
+        assert json.contains("\"text\": \"Said \\\"hi\\\" to @mom <b> & [[Candy Shop]]\\n\\n#idea é\\tend\", \"people\": [\"mom\"], \"tags\": [\"idea\"], \"links\": [\"Candy Shop\"]")
+        assert std.sys.Fs.read_text("/v/exports/Tide (Blood) now/days/2026-12-28.md")?.starts_with("Said") && std.sys.Fs.exists("/v/exports/Tide (Blood) now/photos/a.png")?
+        assert json.contains("{\"title\": \"2026-12-28\", \"date\": \"2026-12-28\", \"made\": null, \"folder\": \"\", ")
+        assert json.contains("{\"title\": \"Deep\", \"date\": null, \"made\": \"2023-01-02\", \"folder\": \"Work/Old\", ")
+        assert std.sys.Fs.read_text("/v/exports/Tide (Blood) now/made.txt")? == "2023-01-02 Deep\n2024-05-06 Candy Shop\n"
+        // What was exported is not taken for notes.
+        assert Vault.load("/v").notes.len() == 4
+    }
+}
+
+test "months never run into each other while they slide" {
+    let ways: [f32; 2] = [1.0, -1.0]
+    for way in ways {
+        for row in 0..6u64 {
+            let r = row.to_f32()
+            for k in 0..101u64 {
+                // A week leaves exactly as the one in its place comes.
+                let flow = k.to_f32() / 100.0
+                assert std.f32.abs(slid(flow, way, true, r, 284.0) - slid(flow, way, false, r, 284.0) - 284.0 * way) < 0.01
+            }
+            assert slid(0.7, way, true, r, 284.0) == 0.0 && slid(0.0, way, false, r, 284.0) == 0.0
+        }
+    }
+}
+
+test "marks mean what they should" {
+    // What is left of a line once its marks are out of sight.
+    let cases: [(str, str); 16] = [
+        ("a **b** c", "a b c"), ("*b* _c_", "b c"), ("***both***", "both"), ("~~no~~ ~one~", "no ~one~"), ("2 * 3 * 4", "2 * 3 * 4"), ("snake_case_name", "snake_case_name"),
+        ("`**raw**`", "**raw**"), ("**[[Page]]** x", "Page x"), ("[words](https://a.b) c", "words c"), ("**open", "**open"), ("# Title", "Title"), ("> said", "said"),
+        ("- [x] *done*", "done"), ("  - in", "  in"), ("a ** b ** c", "a ** b ** c"), ("é**ü**é", "éüé")]
+    for (line, left) in cases {
+        for near in [false, true] {
+            let all = spans(line, row_kind(line), if near { 0 } else { AWAY }, if near { line.len() } else { AWAY })
+            let seen = ""
+            let at: u64 = 0
+            for p in all {
+                assert p.a == at && p.b > p.a
+                at = p.b
+                if p.show is .Text { seen.push(line[p.a..p.b]) }
+            }
+            assert at == line.len()
+            assert seen == (if near && !line.starts_with("- [x]") { line.clone() } else if near { line.clone() } else { left.clone() })
+        }
+    }
+    let all = spans("a **b *c***", 0, AWAY, AWAY)
+    assert all.any({ p => p.bold && p.slant && p.show is .Text })
+}
+
+test "the whole app: marks hide, boxes check, edges drag" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "say **hi** now\n- [ ] milk\nend\n```\n**raw**\n```"), ("pages/B.md", "one")])?
+        b.tell(.Go(.Note("A")))
+        assert b.s.rows.len() == 6 && b.s.rows[4].kind == CODE
+        let r = b.s.rows[0]
+        let away = b.s.x_in(r, r.b, b.sh)
+        // The caret inside the bold words shows their marks, and the line grows.
+        b.s.page.move_to(7, false)
+        b.turn()
+        assert b.s.x_in(b.s.rows[0], r.b, b.sh) > away + 10.0
+        b.s.page.move_to(b.s.page.text.len(), false)
+        b.turn()
+        assert b.s.x_in(b.s.rows[0], r.b, b.sh) == away
+        let caret = b.s.page.caret
+        b.press(page_id(), 8.0, b.s.tall_as(0) * 1.5)
+        assert b.s.page.text.contains("- [x] milk") && b.s.page.caret == caret
+        b.press(page_id(), 8.0, b.s.tall_as(0) * 1.5)
+        assert b.s.page.text.contains("- [ ] milk")
+        // Elsewhere on that line it is only a press.
+        b.press(page_id(), 300.0, b.s.tall_as(0) * 1.5)
+        assert b.s.page.text.contains("- [ ] milk") && b.s.page.caret == b.s.rows[1].b
+        let side = b.s.look.side.to_f32()
+        b.drag(side, 400.0, side + 60.0, 400.0)
+        assert b.s.look.side == 344
+        b.tell(.Beside(.Note("B")))
+        let wide = b.s.pane_w()
+        b.drag(b.s.w - b.s.room_w() + wide, 400.0, b.s.w - b.s.room_w() + wide - 100.0, 400.0)
+        assert b.s.pane_w() < wide - 80.0 && b.s.pane_w() > wide - 120.0
+        assert b.s.beside is .Some(x) && x.width > b.s.width
+        let look = Look.read(b.s.look.write())
+        assert look.side == 344 && look.split == b.s.look.split
+        b.sh.close()
+    }
+}
+
+test "a link in a note is followed, to a website too" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "[site](https://a.b/c) x\nend")])?
+        b.tell(.Go(.Note("A")))
+        b.tell(.Down(Press { x: 6.0, y: 8.0, keep: false, twice: false, follow: true }))
+        assert b.s.site == "https://a.b/c"
+        b.sh.close()
+    }
+}
+
+test "the whole app: every press works from a note without a name" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "aaa"), ("pages/B.md", "bbb"), ("pages/Untitled.md", ""), ("pages/School/C.md", "c")])?
+        let today = b.s.today.clone()
+        let side = ui.key("root").child("body").child("side")
+        let nav = side.child("start").child("nav")
+        let list = b.s.roll_id(LIST)
+        assert b.click_on(nav.child("new")); assert !b.s.naming; assert b.click_on(title_id())
+        assert b.s.naming
+        assert b.click_on(nav.child("today"))
+        assert !b.s.naming
+        assert b.s.title() == today
+        assert b.click_on(nav.child("new")); assert !b.s.naming; assert b.click_on(title_id())
+        assert b.s.naming
+        assert b.click_on(nav.child("all"))
+        assert b.s.view is .Browse
+        assert b.click_on(nav.child("new")); assert !b.s.naming; assert b.click_on(title_id())
+        assert b.click_on(list.child("note A"))
+        assert b.s.title() == "A"
+        assert b.click_on(nav.child("new")); assert !b.s.naming; assert b.click_on(title_id())
+        assert b.click_on(side.child("foot").child("Settings"))
+        assert b.s.view is .Settings
+        assert b.click_on(nav.child("new")); assert !b.s.naming; assert b.click_on(title_id())
+        b.give(.Commit { text: "Ideas" })
+        assert b.click_on(nav.child("today"))
+        assert b.s.title() == today && std.sys.Fs.exists("/v/Mine/pages/Ideas.md")?
+        // Everything else that can be pressed, from a new note, with the menu for writing open, and with a right-click menu open.
+        for how in 0..3u64 {
+            for (id, want) in [(side.child("mapped").child("mapcard"), View.Atlas), (side.child("foot").child("Export"), View.Export), (side.child("top").child("vault"), View.Vaults), (list.child("dir School").child("open"), View.Folder("School")), (list.child("note B"), View.Note("B")), (nav.child("today"), View.Note(today.clone()))] {
+                if how == 0 { assert b.click_on(nav.child("new")); assert !b.s.naming; assert b.click_on(title_id()); assert b.s.naming }
+                if how == 1 { b.tell(.Go(.Note("A"))); b.give(.Focus { id: page_id() }); b.give(.Key { key: .Enter }); b.give(.Key { key: .Up }); b.give(.Commit { text: "/" }); assert b.s.offer is .Some(_) }
+                if how == 2 { b.tell(.Go(.Note("A"))); b.tell(.Ask(Menu { what: View.Note("A"), x: 700.0, y: 500.0 })); assert b.s.menu is .Some(_) }
+                assert b.click_on(id)
+                // The first press outside a right-click menu may only close it.
+                if how == 2 && b.s.view != want { assert b.s.menu is .None; assert b.click_on(id) }
+                assert b.s.view == want
+                assert !b.s.naming
+            }
+        }
+        // Tabs, and the page itself.
+        while b.s.tabs.len() > 1 { b.tell(.Shut(b.s.tabs.len() - 1)) }
+        b.tell(.Go(.Note("A")))
+        let bar = ui.key("root").child("body").child("main").child("tabs")
+        assert b.click_on(nav.child("new")); assert !b.s.naming; assert b.click_on(title_id())
+        assert b.click_on(b.s.tab_id(0))
+        assert b.s.tab == 0 && b.s.title() == "A" && !b.s.naming
+        assert b.click_on(b.s.tab_id(1).child("shut"))
+        assert b.s.tabs.len() == 1 && b.s.title() == "A"
+        assert b.click_on(list.child("note B"))
+        assert b.click_on(bar.child("back"))
+        assert b.s.title() == "A"
+        assert b.click_on(bar.child("add")); assert b.click_on(title_id())
+        assert b.s.tabs.len() == 2 && b.s.naming
+        assert b.click_on(nav.child("new")); assert !b.s.naming; assert b.click_on(title_id())
+        assert b.click_on(page_id())
+        assert !b.s.naming
+        b.give(.Commit { text: "words" })
+        assert b.s.page.text == "words"
+        b.sh.close()
+    }
+}
+
+test "the whole app: pressing things fast" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "aaa"), ("pages/B.md", "bbb")])?
+        let nav = ui.key("root").child("body").child("side").child("start").child("nav")
+        let list = b.s.roll_id(LIST)
+        // New notes one after another: each gets a name of its own, none leaves a file, and typing goes to the last.
+        for _ in 0..5u64 { assert b.click_on(nav.child("new")) }
+        assert b.s.tabs.len() == 6
+        for i in 0..6u64 { for j in 0..i { assert b.s.tabs[i].view != b.s.tabs[j].view } }
+        for n in b.s.vault.notes { if n.title.starts_with("Note ") { assert !n.real && !std.sys.Fs.exists(n.path)? } }
+        b.give(.Commit { text: "hello" })
+        assert b.s.page.text == "hello" && b.s.view == b.s.tabs[5].view
+        b.s.keep()
+        assert std.sys.Fs.exists("/v/Mine/pages/${b.s.title()}.md")?
+        // The three dots open and close their menu, and stay lit under the pointer either way.
+        b.tell(.Go(.Note("A")))
+        let more = ui.key("root").child("body").child("main").child("panes").child("note").child("sheet").child("top").child("line").child("tools").child("more")
+        for i in 0..7u64 {
+            assert b.click_on(more)
+            assert (b.s.menu is .Some(_)) == (i % 2 == 0)
+            if i % 2 == 1 { assert b.w.hovered() == more }
+        }
+        // From one note to another, back and forth.
+        b.tell(.Quit)
+        for i in 0..8u64 { assert b.click_on(list.child(if i % 2 == 0 { "note B" } else { "note A" })); assert b.s.page.text == (if i % 2 == 0 { "bbb" } else { "aaa" }) }
+        // What the pointer looks like over things.
+        b.give(.Move { x: 5.0, y: 5.0 })
+        assert b.s.cursor(b.w, nav.child("new")) is .Pointer
+        assert b.s.cursor(b.w, list.child("note A")) is .Pointer
+        assert b.s.cursor(b.w, more) is .Pointer
+        assert b.s.cursor(b.w, b.s.find_id()) is .Text
+        assert b.s.cursor(b.w, page_id()) is .Text
+        assert b.s.cursor(b.w, title_id()) is .Text
+        assert b.s.cursor(b.w, ui.Id.none()) is .Default
+        b.sh.close()
+    }
+}
+
+/// Types a text letter by letter.
+priv fn write(mut p: Page, t: str) {
+    for i in 0..t.len() { if t[i..i + 1] == "\n" { p.enter() } else if t[i..i + 1] != "`" || !p.tick() { p.insert(t[i..i + 1]) } }
+}
+
+test "a narrow window has a drawer and puts two notes one above the other, and a short one scrolls the whole sidebar" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "aaa"), ("pages/B.md", "bbb")])?
+        b.tell(.Go(.Note("A")))
+        let wide = b.s.look.side
+        b.s.sized(420.0, 760.0)
+        b.w = ui.Scene.open<Msg>(1024, 420.0, 760.0)
+        for _ in 0..8u64 { let _ = b.s.flows(0.05); b.w.invalidate(); b.turn() }
+        b.give(.Focus { id: page_id() })
+        let bar = main_id().child("tabs")
+        assert b.s.narrow() && b.s.shown() == 0.0 && b.s.room_w() == 420.0 && !b.s.folded
+        assert b.w.rect_of(b.s.side_id()) is .None
+        // Out over the page, which keeps its place, and gone again once something is picked.
+        assert b.click_on(bar.child("unfold"))
+        for _ in 0..8u64 { let _ = b.s.flows(0.05); b.w.invalidate(); b.turn() }
+        assert b.s.drawer && b.s.shown() == 1.0 && b.s.room_w() == 420.0
+        assert b.w.rect_of(b.s.side_id()) is .Some(r) && r.x.abs() < 0.6 && (r.w - 300.0).abs() < 0.6
+        assert b.click_on(b.s.list_id().child("note B"))
+        assert !b.s.drawer && b.s.title() == "B"
+        for _ in 0..8u64 { let _ = b.s.flows(0.05); b.w.invalidate(); b.turn() }
+        // A press beside it puts it away, and does nothing else.
+        b.tell(.Fold)
+        for _ in 0..8u64 { let _ = b.s.flows(0.05); b.w.invalidate(); b.turn() }
+        b.click(390.0, 500.0)
+        b.pass()
+        assert !b.s.drawer && b.s.title() == "B"
+        for _ in 0..8u64 { let _ = b.s.flows(0.05); b.w.invalidate(); b.turn() }
+        // The second note is below, and a press in it makes it the one being written in.
+        b.tell(.Beside(.Note("A")))
+        let panes = main_id().child("panes")
+        assert b.s.stacked()
+        assert b.w.rect_of(panes.child("note")) is .Some(one) && b.w.rect_of(panes.child("beside")) is .Some(two) && two.y > one.y + 300.0 && one.w == 420.0 && two.w == 420.0 && (two.y + two.h - 760.0).abs() < 0.6
+        assert b.click_on(panes.child("beside").child("sheet").child("page"))
+        assert b.s.title() == "A" && b.s.right
+        b.give(.Commit { text: "!" })
+        assert b.s.page.text.contains("!")
+        // Wide again, all of it is as it was.
+        b.s.sized(1180.0, 640.0)
+        b.w = ui.Scene.open<Msg>(1024, 1180.0, 640.0)
+        for _ in 0..8u64 { let _ = b.s.flows(0.05); b.w.invalidate(); b.turn() }
+        assert !b.s.stacked() && b.s.shown() == 1.0 && b.s.side_w() == wide.to_f32()
+        assert b.s.short() && b.s.rolls[LIST].most > 20.0
+        assert b.w.rect_of(b.s.side_id().child("start").child("nav").child("cal")) is .Some(_) || b.w.rect_of(b.s.side_id().child("start").child("cal")) is .Some(_)
+        b.sh.close()
+    }
+}
+
+test "a single file from anywhere keeps its form, its place and its versions" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        std.sys.Fs.make_dir_all("/v/Mine/pages")?
+        std.sys.Fs.make_dir_all("/away")?
+        let raw = "\u{feff}First line\r\n\r\n- one [[Nowhere]]\r\n- [[Other]]"
+        std.sys.write_text("/away/2026-01-02 plan.txt", raw)?
+        std.sys.write_text("/away/Other.md", "x")?
+        let s = App.start_with("/v", "/away/2026-01-02 plan.txt")?
+        let sh = ui.Window.open(s.w, s.h, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless)
+        let w = ui.Scene.open<Msg>(1024, s.w, s.h)
+        let b = Bench { s: move s, sh: move sh, w: move w }
+        b.turn()
+        b.give(.Focus { id: page_id() })
+        assert b.s.lone && b.s.title() == "2026-01-02 plan.txt" && b.s.page.text == "First line\n\n- one [[Nowhere]]\n- [[Other]]"
+        // Only looking at it leaves it as it was.
+        b.tell(.Down(Press { x: 1.0, y: 1.0, keep: false, twice: false, follow: false }))
+        b.tell(.Up)
+        b.s.keep()
+        assert std.sys.Fs.read_text("/away/2026-01-02 plan.txt")? == raw
+        b.give(.Key { key: .End, mods: ui.Mods { cmd: true } })
+        b.give(.Commit { text: "!" })
+        b.s.keep()
+        assert b.s.unsaved == 0 && std.sys.Fs.read_text("/away/2026-01-02 plan.txt")? == "$raw!"
+        assert std.sys.Fs.list("/away")?.len() == 2
+        // None of what belongs to the vaults can be reached.
+        for msg in [Msg.NewTab, Msg.NewNote(""), Msg.Today, Msg.Go(.Settings), Msg.Shut(0), Msg.Naming, Msg.Fold, Msg.Do(.Delete(.Note("2026-01-02 plan.txt"))), Msg.Do(.Pin("2026-01-02 plan.txt"))] {
+            b.tell(msg.clone())
+            assert b.s.title() == "2026-01-02 plan.txt" && b.s.tabs.len() == 1 && !b.s.naming && b.s.folded
+        }
+        assert std.sys.Fs.exists("/away/2026-01-02 plan.txt")?
+        assert std.sys.Fs.list("/v/Mine/pages")?.len() == 0 && !std.sys.Fs.exists("/v/.files/pages")? && !std.sys.Fs.exists("/v/.files/days")?
+        b.tell(.Calm)
+        b.tell(.Calm)
+        assert b.s.folded && !b.s.calm
+        // What it was before, and back.
+        let tools = main_id().child("panes").child("note").child("sheet").child("top").child("line").child("tools")
+        assert b.click_on(tools.child("past"))
+        assert b.s.view is .Past(_) && b.s.versions.len() == 1 && b.s.past == "First line\n\n- one [[Nowhere]]\n- [[Other]]"
+        b.tell(.Do(.Restore { title: "2026-01-02 plan.txt", when: b.s.versions[0].clone() }))
+        b.s.keep()
+        assert std.sys.Fs.read_text("/away/2026-01-02 plan.txt")? == raw
+        // Another program writes it.
+        std.sys.write_text("/away/2026-01-02 plan.txt", "new\r\nwords")?
+        std.sys.Fs.set_times("/away/2026-01-02 plan.txt", .Omit, .At { value: std.time.Timestamp { ns: 111 } })?
+        b.s.outside()
+        assert b.s.page.text == "new\nwords"
+        b.s.beside_it("Nowhere")
+        assert b.s.trouble.contains("Nowhere.md") && b.s.file == ""
+        b.s.beside_it("Other")
+        assert b.s.file == "/away/Other.md"
+        b.sh.close()
+    }
+}
+
+test "what is not text is left alone, and notes of a vault are known" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/away")?
+        std.sys.Fs.write("/away/a.txt", [255, 254, 72, 0])?
+        std.sys.Fs.write("/away/b.txt", [72, 0, 72])?
+        for name in ["a.txt", "b.txt", "none.txt"] {
+            let why = ""
+            try { let _ = Vault.alone("/v", "/away/$name")? } catch { Trouble { why: said } => why = said }
+            assert why.starts_with(name)
+        }
+        assert std.sys.Fs.read("/away/a.txt")? == [255, 254, 72, 0]
+    }
+    assert among("C:/n", "c:/N/Mine/pages/School/Bio.md") == Option<(str, str)>.Some(("Mine", "Bio"))
+    assert among("C:/n", "C:/n/Mine/days/2026-01-02.md") == Option<(str, str)>.Some(("Mine", "2026-01-02"))
+    for p in ["C:/n/a.md", "C:/n/Mine/a.md", "C:/n/Mine/pages/a.txt", "C:/n/Mine/.trash/pages/a.md", "C:/nn/Mine/pages/a.md"] { assert among("C:/n", p) is .None }
+    let line = opening("C:/A b/Tide.exe", "C:/n")
+    assert line == "\"C:\\A b\\Tide.exe\" --open \"C:\\n\" \"%1\""
+    assert offering_rows(line).any({ r => r.2 == "C:\\A b\\Tide.exe,0" })
+}
+
+test "blocks of code while writing" {
+    let p = Page.of("")
+    write(mut p, "```\nif a {\n")
+    p.tab(false)
+    write(mut p, "go()\n#x")
+    assert p.text == "```\nif a {\n    go()\n    #x\n```\n"
+    p.tab(true)
+    assert p.text == "```\nif a {\n    go()\n#x\n```\n"
+    assert p.leave()
+    write(mut p, "after")
+    assert p.text.ends_with("#x\n```\nafter")
+    // Someone who writes the last marks themselves goes past the ones that are there.
+    p = Page.of("")
+    write(mut p, "```js\nb\n```end")
+    assert p.text == "```js\nb\n```\nend"
+    p = Page.of("hi")
+    p.fence()
+    assert p.text == "hi\n```\n\n```\n" && p.caret == 7
+    assert p.drop_block() && p.text == "hi\n\n"
+    p = Page.of("one\ntwo")
+    p.anchor = 0
+    p.fence()
+    assert p.text == "```\none\ntwo\n```\n"
+    // Nothing in code is a link.
+    assert links_in("a #b `#c @d` #e `\n```c\n#include <x>\n@y [[Z]]\n```\n@f\n``` a`b #g") == ["#b", "#e", "@f", "#g"]
+    assert relink("[[A]]\n```\n[[A]]\n```\n`[[A]]` [[a]]", "A", "B") == "[[B]]\n```\n[[A]]\n```\n`[[A]]` [[B]]"
+}
+
+test "the whole app: code is copied, and gets a language" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let b = Bench.of([("pages/A.md", "say\n```\nlet a = 1;\n  b\n```\nend"), ("pages/B.md", "one")])?
+        b.tell(.Go(.Note("A")))
+        assert b.s.rows.len() == 6 && b.s.rows[1].kind == OPEN && b.s.rows[2].kind == CODE && b.s.rows[2].ink.lang == GUESS && b.s.rows[4].kind == SHUT
+        let y = b.s.rows[0].h + 20.0
+        let caret = b.s.page.caret
+        b.press(page_id(), b.s.width - 30.0, y)
+        // There is no clipboard here, but that is what would be on it.
+        assert b.s.page.fenced(4) is .Some(f) && b.s.page.text[f.body..f.till] == "let a = 1;\n  b"
+        assert b.s.page.caret == caret && b.s.offer is .None
+        b.press(page_id(), 24.0, y)
+        assert b.s.offer is .Some(o) && o.langs && o.items.len() == LANGS.len
+        b.tell(.Offered(1))
+        assert b.s.page.text == "say\n```python\nlet a = 1;\n  b\n```\nend"
+        assert b.s.rows[2].ink.lang == lang_of("python") && b.s.page.caret == 14
+        // A press on a line of code lands on the letter under it.
+        let r = b.s.rows[2]
+        b.press(page_id(), b.s.x_in(r, r.a + 4, b.sh) + 1.0, y + 25.0)
+        assert b.s.page.caret == r.a + 4
+        b.tell(.Type("#"))
+        b.tell(.Type("x"))
+        assert b.s.offer is .None
+    }
+}

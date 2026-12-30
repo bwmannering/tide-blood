@@ -1,0 +1,151 @@
+/// Colors, typefaces and what is remembered between runs.
+namespace tide
+
+const BODY: u8 = 16
+const BOLD: u8 = 17
+const HEAD: u8 = 18
+/// The same for titles, with its letters a little closer.
+const TITLE: u8 = 40
+const SLANT: u8 = 19
+/// The little pictures, made from the same shapes as the Rust one's by `tools/make.mjs`.
+const MARKS: u8 = 20
+/// Each typeface twice, for the cards that choose one.
+const SAMPLES: u8 = 21
+
+const SUN: str = "\u{e000}"
+const PEN: str = "\u{e001}"
+const STACK: str = "\u{e002}"
+const FOLDER: str = "\u{e003}"
+const PLUS_FOLDER: str = "\u{e004}"
+const OUT: str = "\u{e005}"
+const DIALS: str = "\u{e006}"
+const RIBBON: str = "\u{e007}"
+const CROSS: str = "\u{e008}"
+const RIGHT: str = "\u{e009}"
+const LEFT: str = "\u{e00a}"
+const DOWN: str = "\u{e00b}"
+const HIDE: str = "\u{e00c}"
+const SEEK: str = "\u{e00d}"
+const PLUS: str = "\u{e00e}"
+const FOCUS: str = "\u{e00f}"
+const DOTS: str = "\u{e010}"
+const AGAIN: str = "\u{e011}"
+const RIBBON_FULL: str = "\u{e012}"
+const SHOW: str = "\u{e013}"
+const SWAP: str = "\u{e014}"
+const PAST: str = "\u{e018}"
+const BARS: str = "\u{e019}"
+
+@derive(Copy)
+pub struct Theme { back: u32, dim: u32, lift: u32, line: u32, ink: u32, soft: u32, faint: u32, page: u32, person: u32, tag: u32, lit: u32, bad: u32 }
+
+pub const THEMES: [str; 6] = ["Deep", "Shore", "Kelp", "Hull", "Midnight", "Blood Tide"]
+pub const THEME_NOTES: [str; 6] = ["Deep water, seafoam and sand", "Sand, sea glass and daylight", "Kelp forest, driftwood and lantern light", "Below deck: old wood, brass and seafoam", "Past where the sun reaches. Pick what glows", "Dried blood, candlelight, Grenze titles"]
+
+pub fn theme_of(name: str) -> Theme {
+    if name == "Blood Tide" { return Theme { back: 0x130709, dim: 0x1e0b0e, lift: 0x3a141b, line: 0x4e1c25, ink: 0xf1dfd6, soft: 0xd3afa7, faint: 0xae8580, page: 0xf2464b, person: 0xdfa548, tag: 0xc08fd0, lit: 0xdfa548, bad: 0xf5a06a } }
+    if name == "Shore" { return Theme { back: 0xf4ecdb, dim: 0xe8deca, lift: 0xddd1b8, line: 0xcdbf9f, ink: 0x21414c, soft: 0x44616a, faint: 0x586d71, page: 0x1a6b5a, person: 0x9c4727, tag: 0x1d628a, lit: 0x7d5915, bad: 0xa83c33 } }
+    if name == "Kelp" { return Theme { back: 0x2d353b, dim: 0x232a2e, lift: 0x343f44, line: 0x3d484d, ink: 0xd3c6aa, soft: 0xa3ada2, faint: 0x859289, page: 0xa7c080, person: 0xe69875, tag: 0x7fbbb3, lit: 0xdbbc7f, bad: 0xe67e80 } }
+    if name == "Hull" { return Theme { back: 0x231811, dim: 0x322318, lift: 0x483424, line: 0x614832, ink: 0xefe1c6, soft: 0xd6c5ac, faint: 0xbfab92, page: 0x5fd0a6, person: 0xf39a63, tag: 0x7cc0de, lit: 0xeaa93f, bad: 0xf5897c } }
+    if name == "Midnight" { return Theme { back: 0x17171a, dim: 0x1f1f23, lift: 0x2c2c31, line: 0x3a3a40, ink: 0xe8e4dd, soft: 0xb8b4ae, faint: 0x9a9690, page: 0xf0ae2e, person: 0xdf9f86, tag: 0x8aaedb, lit: 0xf0ae2e, bad: 0xef7f86 } }
+    Theme { back: 0x101d24, dim: 0x172c36, lift: 0x23414c, line: 0x2c4a55, ink: 0xe6d8bb, soft: 0xabc3bd, faint: 0x87a5a5, page: 0x56cda2, person: 0xf0935f, tag: 0x5fb6ee, lit: 0xeab54c, bad: 0xf5877a }
+}
+
+/// What the waves and the filled days are colored with. Blue water turns gray on brown, so there it is lamplight.
+pub fn Theme.water(t: Theme) -> (u32, u32) {
+    if t.back == 0x130709 { return (t.page, t.page) }
+    let red = t.back >> 16
+    if red < 128 && red > (t.back & 255) { (t.lit, t.lit) } else { (t.tag, t.page) }
+}
+
+pub const FACES: [str; 5] = ["Literata", "STIX", "SourceSerif", "Plex", "Grenze"]
+pub const FACE_NAMES: [str; 5] = ["Literata", "STIX Two", "Source Serif 4", "Plex Serif", "Grenze"]
+pub const FACE_NOTES: [str; 5] = ["Like a good novel", "Like a scientific paper", "Like a modern textbook", "Like an engineer's notebook", "Like an old spellbook"]
+
+/// Evens out faces that look small beside the others.
+pub fn face_scale(name: str) -> f32 { if name == "STIX" || name == "Grenze" { 1.1 } else if name == "SourceSerif" { 1.04 } else { 1.0 } }
+
+pub struct Look { theme: str = "Deep", face: str = "Literata", size: u64 = 100, vault: str = "", flat: bool = false, accent: str = "", side: u64 = 284, split: u64 = 50, asks: bool = true }
+
+/// The settings are lines of `name = value`, in a file of their own beside the Rust one's.
+pub fn Look.read(text: str) -> Look {
+    let l = Look {}
+    for line in text.lines() {
+        let at = line.find("=") ?? 0
+        if at == 0 { continue }
+        let name = line[0..at].trim()
+        let value = line[at + 1..line.len()].trim()
+        if name == "theme" { for t in THEMES { if t == value { l.theme = value.clone() } } }
+        if name == "font" { for f in FACES { if f == value { l.face = value.clone() } } }
+        if name == "sidebar" { l.side = std.num.clamp(number_in(value, 284), 220, 460) }
+        if name == "split" { l.split = std.num.clamp(number_in(value, 50), 25, 75) }
+        if name == "accent" { l.accent = value.clone() }
+        if name == "question" { l.asks = value != "off" }
+        if name == "map" { l.flat = value == "2d" }
+        if name == "vault" { l.vault = value.clone() }
+        if name == "size" { for n in [92u64, 100u64, 112u64, 125u64] { if "$n" == value { l.size = n } } }
+    }
+    l
+}
+
+pub fn Look.write(l: Look) -> str { "theme = ${l.theme}\nfont = ${l.face}\nsize = ${l.size}\nvault = ${l.vault}\nmap = ${if l.flat { "2d" } else { "3d" }}\naccent = ${l.accent}\nsidebar = ${l.side}\nsplit = ${l.split}\nquestion = ${if l.asks { "on" } else { "off" }}\n" }
+
+pub fn ink(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+const QUESTIONS: [str; 32] = [
+    "What surprised you today?", "What's one small thing that went right?", "Who did you think about today?", "What are you putting off, and why?",
+    "What did today smell, sound or taste like?", "What would you tell a friend about today?", "What's taking up the most room in your head?", "What do you want to remember about this week?",
+    "What made you laugh lately?", "If today had a title, what would it be?", "What's something you changed your mind about?", "What are you looking forward to?",
+    "Where did your energy go today?", "What's a question you can't stop asking?", "What did you notice that nobody else did?", "What would make tomorrow a little easier?",
+    "Describe the room you're in.", "What are you proud of but haven't said out loud?", "What's an idea you'd try if it couldn't fail?", "What felt heavy today? What felt light?",
+    "What's a tiny habit that's helping?", "What did you learn from someone else lately?", "What do you wish you'd said?", "What's worth doing slowly?",
+    "What's been on repeat lately: a song, a thought, a meal?", "What would a perfectly ordinary good day look like?", "What can you let go of tonight?", "What's getting better, even slowly?",
+    "What do you need more of right now?", "What place keeps coming back to you?", "What's something kind that happened?", "Start with: right now, I...",
+]
+
+/// Something to write about: the same all day, and another for each skip.
+pub fn question(day: std.time.Date, skip: u64) -> str {
+    // The Rust one counts from the year 1.
+    QUESTIONS[((std.time.days_from_civil(day) + 719163).to_u64() + skip) % 32].clone()
+}
+
+pub const KEYS: [(str, str); 27] = [
+    ("Today", "Ctrl+J"), ("New note", "Ctrl+N"), ("Search", "Ctrl+K"), ("Browse", "Ctrl+O"), ("Brain map", "Ctrl+M"), ("Export", "Ctrl+E"), ("Settings", "Ctrl+,"), ("This help", "Ctrl+/"),
+    ("New tab", "Ctrl+T"), ("Close this tab", "Ctrl+W"), ("Next tab", "Ctrl+Tab"), ("Open in a new tab", "Ctrl+click"), ("Open beside, move, delete", "Right-click"), ("Go through months", "Scroll over the calendar"), ("Rename", "F2"), ("Go back", "Alt+Left"), ("Hide the sidebar", "Ctrl+\\"), ("Focus mode", "Ctrl+Shift+F"), ("Bookmark this", "Ctrl+D"), ("Earlier versions", "Ctrl+H"),
+    ("Bold", "Ctrl+B"), ("Italic", "Ctrl+I"), ("Heading", "Ctrl+1, 2 or 3"), ("Check off a to-do", "Ctrl+Enter"), ("Insert menu", "/"), ("Follow a link you wrote", "Ctrl+click"), ("Undo, redo", "Ctrl+Z, Ctrl+Y"),
+]
+
+/// What to type, how it looks, and what it becomes. Looks: 1 and 2 are headings, 3 bold, 4 italic, 5 struck, 6 a quote, 7 a page, 8 a person, 9 a tag, 10 code.
+pub const GUIDE: [(str, u8, str); 15] = [
+    ("# Title", 1, "Title"), ("## Smaller title", 2, "Smaller title"), ("**bold**", 3, "bold"), ("*italic*", 4, "italic"), ("~~crossed out~~", 5, "crossed out"),
+    ("- a point", 0, "\u{2022}  a point"), ("1. a step", 0, "1.  a step"), ("- [ ] a to-do", 0, "\u{2610}  a to-do"), ("> a quote", 6, "a quote"), ("---", 0, "A line across the page"), ("`code`", 10, "code"), ("```", 0, "A block of code, in color"),
+    ("[[Any page]]", 7, "Any page"), ("@someone", 8, "@someone"), ("#topic", 9, "#topic"),
+]
+
+/// The other colors a theme can be trimmed with.
+pub fn accents(theme: str) -> Vec<(str, u32)> {
+    if theme == "Deep" { return [("Seafoam", 0x56cda2), ("Driftwood", 0xd6995a)] }
+    if theme == "Midnight" { return [("Anglerfish", 0xf0ae2e), ("Biolume", 0x22d3bd), ("Shipwreck", 0xe87a48), ("Kraken", 0x9d8cf5)] }
+    if theme == "Blood Tide" { return [("Fresh", 0xf2464b), ("Candle", 0xdfa548), ("Bone", 0xd9c4b0)] }
+    []
+}
+
+pub fn Look.colors(l: Look) -> Theme { l.dressed(l.theme) }
+
+/// The colors of a theme, trimmed the way it was last chosen if it is the one in use.
+pub fn Look.dressed(l: Look, theme: str) -> Theme {
+    let t = theme_of(theme)
+    if theme != l.theme { return t }
+    for (name, c) in accents(theme) {
+        // Where the main color changes, the one it had moves to the small lit things.
+        if name == l.accent && c != t.page { return Theme { page: c, lit: if theme == "Midnight" { c } else { t.page }, ..t } }
+    }
+    t
+}
+
+priv fn number_in(text: str, or: u64) -> u64 {
+    let n: u64 = 0
+    if text.len() == 0 || text.len() > 6 { return or }
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return or }; n = n * 10 + (text.byte(i) - '0').to_u64() }
+    n
+}

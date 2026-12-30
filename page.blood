@@ -1,0 +1,323 @@
+/// The text being written: a caret, a selection and what can be undone. No window here, so all of it can be tested.
+namespace tide
+
+pub struct Step { text: str, caret: u64 }
+
+pub struct Page {
+    text: str = ""
+    caret: u64 = 0
+    /// The other end of the selection. The same as the caret when nothing is selected.
+    anchor: u64 = 0
+    undo: Vec<Step> = []
+    redo: Vec<Step> = []
+    /// Letters typed in a row are undone together.
+    typing: bool = false
+}
+
+pub fn Page.of(text: str) -> Page {
+    Page { text: text.clone(), caret: text.len(), anchor: text.len() }
+}
+
+pub fn Page.span(p: Page) -> (u64, u64) {
+    if p.anchor < p.caret { (p.anchor, p.caret) } else { (p.caret, p.anchor) }
+}
+
+pub fn Page.selected(p: Page) -> str {
+    let (a, b) = p.span()
+    p.text[a..b].clone()
+}
+
+fn Page.replace(mut p: Page, a: u64, b: u64, with: str, typing: bool) {
+    if !(typing && p.typing) {
+        p.undo.push(Step { text: p.text.clone(), caret: p.caret })
+        if p.undo.len() > 200 { let _ = p.undo.remove(0) ?? Step { text: "", caret: 0 } }
+    }
+    p.typing = typing
+    p.redo.clear()
+    let out = p.text[0..a].clone()
+    out.push(with)
+    out.push(p.text[b..p.text.len()])
+    p.text = move out
+    p.caret = a + with.len()
+    p.anchor = p.caret
+}
+
+pub fn Page.insert(mut p: Page, s: str) {
+    let (a, b) = p.span()
+    p.replace(a, b, s, a == b && s != "\n" && s != " ")
+}
+
+/// Goes to the next line, carrying a list on.
+pub fn Page.enter(mut p: Page) {
+    let (a, b) = p.span()
+    let start = p.line_start(a)
+    if p.in_code(a) is .Some(_) {
+        // The next line starts where this one does.
+        let i = start
+        while i < a && (p.text.byte(i) == 32 || p.text.byte(i) == 9) { i += 1 }
+        let lead = p.text[start..i].clone()
+        p.replace(a, b, "\n$lead", false)
+        return
+    }
+    let line = p.text[start..a].clone()
+    let mark = if line.starts_with("- [ ] ") || line.starts_with("- [x] ") { "- [ ] " } else if line.starts_with("- ") { "- " } else if line.starts_with("> ") { "> " } else { "" }
+    if mark.len() > 0 && line.len() == mark.len() && a == b {
+        // Enter on an empty item ends the list.
+        p.replace(start, a, "", false)
+    } else {
+        p.replace(a, b, "\n$mark", false)
+    }
+}
+
+pub fn Page.before(p: Page, at: u64) -> u64 {
+    if at == 0 { 0 } else { p.text.floor_char_boundary(at - 1) }
+}
+
+pub fn Page.after(p: Page, at: u64) -> u64 {
+    if at >= p.text.len() { return p.text.len() }
+    let i = at + 1
+    while i < p.text.len() && !p.text.is_char_boundary(i) { i += 1 }
+    i
+}
+
+pub fn Page.backspace(mut p: Page) {
+    let (a, b) = p.span()
+    if a != b { p.replace(a, b, "", false) } else if a > 0 {
+        let from = p.before(a)
+        p.replace(from, a, "", false)
+    }
+}
+
+pub fn Page.delete(mut p: Page) {
+    let (a, b) = p.span()
+    if a != b { p.replace(a, b, "", false) } else if b < p.text.len() {
+        let to = p.after(b)
+        p.replace(b, to, "", false)
+    }
+}
+
+pub fn Page.move_to(mut p: Page, at: u64, keep: bool) {
+    p.caret = p.text.floor_char_boundary(if at > p.text.len() { p.text.len() } else { at })
+    if !keep { p.anchor = p.caret }
+    p.typing = false
+}
+
+pub fn Page.line_start(p: Page, at: u64) -> u64 {
+    let i = at
+    while i > 0 && p.text.byte(i - 1) != 10u8 { i -= 1 }
+    i
+}
+
+pub fn Page.line_end(p: Page, at: u64) -> u64 {
+    let i = at
+    while i < p.text.len() && p.text.byte(i) != 10u8 { i += 1 }
+    i
+}
+
+pub fn Page.word_left(p: Page, at: u64) -> u64 {
+    let i = at
+    while i > 0 && p.text.byte(i - 1) <= 32u8 { i -= 1 }
+    while i > 0 && p.text.byte(i - 1) > 32u8 { i -= 1 }
+    i
+}
+
+pub fn Page.word_right(p: Page, at: u64) -> u64 {
+    let i = at
+    while i < p.text.len() && p.text.byte(i) > 32u8 { i += 1 }
+    while i < p.text.len() && p.text.byte(i) <= 32u8 { i += 1 }
+    i
+}
+
+pub fn Page.go_back(mut p: Page) {
+    if p.undo.len() == 0 { return }
+    let s = p.undo.pop() ?? Step { text: p.text.clone(), caret: p.caret }
+    p.redo.push(Step { text: p.text.clone(), caret: p.caret })
+    p.text = s.text.clone()
+    p.caret = s.caret
+    p.anchor = s.caret
+    p.typing = false
+}
+
+pub fn Page.go_forward(mut p: Page) {
+    if p.redo.len() == 0 { return }
+    let s = p.redo.pop() ?? Step { text: p.text.clone(), caret: p.caret }
+    p.undo.push(Step { text: p.text.clone(), caret: p.caret })
+    p.text = s.text.clone()
+    p.caret = s.caret
+    p.anchor = s.caret
+    p.typing = false
+}
+
+/// A letter or a digit of plain English.
+fn is_letter(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+pub fn words(text: str) -> u64 {
+    let n: u64 = 0
+    let counted = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        // Dashes, dots and marks alone are not words. 0xe2 starts the ones longer than a byte.
+        let letter = is_letter(c) || c >= 0xc3u8 && c != 0xe2u8
+        if c <= 32u8 { counted = false } else if letter && !counted { n += 1; counted = true }
+    }
+    n
+}
+
+/// A block of code: where the line that starts it does, its code from `body` to `till`, and where the line that ends it starts and stops.
+@derive(Copy)
+pub struct Fenced { a: u64, body: u64, till: u64, shut: u64, end: u64, closed: bool }
+
+/// The block a place is in, on the marks around it or between them.
+pub fn Page.fenced(p: Page, at: u64) -> Option<Fenced> {
+    let from: u64 = 0
+    let inside = false
+    let a: u64 = 0
+    loop {
+        let b = p.line_end(from)
+        if is_fence(p.text[from..b], inside) {
+            if inside {
+                if at <= b { return if at >= a { .Some(Fenced { a, body: p.line_end(a) + 1, till: if from > p.line_end(a) + 1 { from - 1 } else { from }, shut: from, end: b, closed: true }) } else { .None } }
+            } else { a = from; if at < a { return .None } }
+            inside = !inside
+        } else if !inside && at <= b { return .None }
+        if b >= p.text.len() { break }
+        from = b + 1
+    }
+    if !inside { return .None }
+    let n = p.text.len()
+    let body = std.num.min(p.line_end(a) + 1, n)
+    .Some(Fenced { a, body, till: n, shut: n + 1, end: n, closed: false })
+}
+
+/// The same, but only between the marks.
+pub fn Page.in_code(p: Page, at: u64) -> Option<Fenced> {
+    match p.fenced(at) { .Some(f) => if at > p.line_end(f.a) && at < f.shut { .Some(f) } else { .None }, .None => .None }
+}
+
+/// The last of three marks closes the block as it is started, so nothing after it turns into code. Answers whether it did anything.
+pub fn Page.tick(mut p: Page) -> bool {
+    let at = p.caret
+    let a = p.line_start(at)
+    if p.anchor != at || at != p.line_end(at) || p.text[a..at].trim_start() != "``" || at - a > 5 { return false }
+    match p.fenced(at) {
+        .None => {
+            p.replace(at, at, if at == p.text.len() { "`\n```\n" } else { "`\n```" }, false)
+            p.move_to(at + 1, false)
+        }
+        .Some(f) => {
+            // Someone closing it themselves goes past the one that is there.
+            if !f.closed || p.text[at..f.shut].trim().len() > 0 { return false }
+            let marks = p.text[f.shut..f.end].clone()
+            let last = f.end >= p.text.len()
+            p.replace(a, f.end, if last { "$marks\n" } else { marks }, false)
+            p.move_to(a + marks.len() + 1, false)
+        }
+    }
+    true
+}
+
+/// A new block of code, or one around the picked lines.
+pub fn Page.fence(mut p: Page) {
+    let (x, y) = p.span()
+    let a = p.line_start(x)
+    let b = p.line_end(y)
+    let end = if b >= p.text.len() { "\n" } else { "" }
+    let held = p.text[a..b].clone()
+    if x != y {
+        p.replace(a, b, "```\n$held\n```$end", false)
+        p.move_to(a + 4 + held.len(), false)
+        return
+    }
+    let lead = if held.trim().len() > 0 { "\n" } else { "" }
+    p.replace(b, b, "$lead```\n\n```$end", false)
+    p.move_to(b + lead.len() + 4, false)
+}
+
+/// Goes on after the block, if in one.
+pub fn Page.leave(mut p: Page) -> bool {
+    let f = match p.in_code(p.caret) { .Some(f) => f, .None => return false }
+    if f.end >= p.text.len() { p.replace(f.end, f.end, if f.closed { "\n" } else { "\n```\n" }, false) } else { p.move_to(f.end + 1, false) }
+    true
+}
+
+/// Takes an empty block away, and answers whether it was one.
+pub fn Page.drop_block(mut p: Page) -> bool {
+    let f = match p.in_code(p.caret) { .Some(f) => f, .None => return false }
+    if p.anchor != p.caret || !f.closed || f.shut != f.body + 1 { return false }
+    p.replace(f.a, f.end, "", false)
+    true
+}
+
+/// Sets lines of code further in or out.
+fn Page.step(mut p: Page, f: Fenced, out: bool) {
+    let lang = lang_name(info_of(p.text[f.a..p.line_end(f.a)]))
+    let step = if ["JavaScript", "TypeScript", "HTML", "CSS", "JSON", "YAML", "Ruby"].any({ l => l == lang }) { "  " } else { "    " }
+    let (x, y) = p.span()
+    if x == y && !out { p.insert(step); return }
+    let a = p.line_start(x)
+    let b = p.line_end(y)
+    let made = ""
+    let held = p.text[a..b].clone()
+    let first = true
+    let moved: i64 = 0
+    for line in held.split("\n") {
+        if !first { made.push("\n") }
+        if out {
+            let n: u64 = 0
+            if line.starts_with("\t") { n = 1 } else { while n < step.len() && n < line.len() && line.byte(n) == 32 { n += 1 } }
+            made.push(line[n..line.len()])
+            if first { moved = 0 - n.to_i64() }
+        } else {
+            if line.len() > 0 { made.push(step); if first { moved = step.len().to_i64() } }
+            made.push(line)
+        }
+        first = false
+    }
+    let caret = p.caret.to_i64() + moved
+    let one = x == y
+    p.replace(a, b, made, false)
+    if one { p.move_to(std.num.max(caret, a.to_i64()).to_u64(), false) } else { p.anchor = a; p.caret = a + made.len() }
+}
+
+/// Puts marks around what is selected, or takes them away.
+pub fn Page.wrap(mut p: Page, mark: str) { p.hold(mark, mark) }
+
+pub fn Page.hold(mut p: Page, mark: str, end: str) {
+    let (a, b) = p.span()
+    let n = mark.len()
+    let held = p.text[a..b].clone()
+    if a >= n && b + end.len() <= p.text.len() && p.text[a - n..b + end.len()] == "$mark$held$end" {
+        p.replace(a - n, b + end.len(), held, false)
+        p.anchor = a - n
+        p.caret = b - n
+    } else {
+        p.replace(a, b, "$mark$held$end", false)
+        p.anchor = a + n
+        p.caret = b + n
+    }
+}
+
+/// Makes the line a heading of some depth, or plain again.
+pub fn Page.head(mut p: Page, depth: u64) {
+    let a = p.line_start(p.caret)
+    let old = a
+    while old < p.text.len() && p.text.byte(old) == '#' { old += 1 }
+    let had = old - a
+    if had > 0 && old < p.text.len() && p.text.byte(old) == 32 { old += 1 } else { old = a }
+    let rest = p.caret - (if p.caret < old { p.caret } else { old })
+    let mark = if had == depth && old > a { "" } else { "${"#".repeat(depth)} " }
+    p.replace(a, old, mark, false)
+    p.move_to(a + mark.len() + rest, false)
+}
+
+/// Checks a to-do off, or on again. A plain line becomes one.
+pub fn Page.check(mut p: Page) {
+    let a = p.line_start(p.caret)
+    let at = p.caret
+    let line = p.text[a..p.line_end(at)].clone()
+    if line.starts_with("- [ ] ") { p.replace(a, a + 6, "- [x] ", false); p.move_to(at, false) } else if line.starts_with("- [x] ") || line.starts_with("- [X] ") { p.replace(a, a + 6, "- [ ] ", false); p.move_to(at, false) } else {
+        let skip: u64 = if line.starts_with("- ") { 2 } else { 0 }
+        p.replace(a, a + skip, "- [ ] ", false)
+        p.move_to(at + 6 - skip, false)
+    }
+}

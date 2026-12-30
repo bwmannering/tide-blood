@@ -1,0 +1,46 @@
+/// Dates: names of day notes, weekdays, and how a title reads.
+namespace tide
+
+fn weekday0(d: std.time.Date) -> u64 {
+    // 1970-01-04 was a Sunday.
+    let n = (std.time.days_from_civil(d) - 3) % 7
+    (if n < 0 { n + 7 } else { n }).to_u64()
+}
+
+fn same_day(a: std.time.Date, b: std.time.Date) -> bool { std.time.days_from_civil(a) == std.time.days_from_civil(b) }
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn day_name(d: std.time.Date) -> str {
+    "${d.year}-${two(month_no(d))}-${two(d.day.to_u64())}"
+}
+
+fn month_no(d: std.time.Date) -> u64 {
+    let n: u64 = 1
+    // Counts back by whole months, so it does not depend on how months are numbered.
+    let at = std.time.add_days(d, 0 - d.day.to_i64())
+    while at.year == d.year { n += 1; at = std.time.add_days(at, 0 - at.day.to_i64()) }
+    n
+}
+
+fn first_of(d: std.time.Date) -> std.time.Date { std.time.add_days(d, 1 - d.day.to_i64()) }
+
+fn date_of(name: str) -> Option<std.time.Date> {
+    if !is_day(name) { return .None }
+    let y = std.num.parse_i64(name[0..4]) catch { _ => return .None }
+    let m = std.num.parse_u64(name[5..7]) catch { _ => return .None }
+    let d = std.num.parse_i64(name[8..10]) catch { _ => return .None }
+    if y < 1 || m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    // To the first of its month from the first of its year.
+    let at = std.time.civil_from_days((y - 1970) * 365 + (y - 1969) / 4 - (y - 1901) / 100 + (y - 1601) / 400)
+    for _ in 1..m { at = first_of(std.time.add_days(at, 31)) }
+    .Some(std.time.add_days(at, d - 1))
+}
+
+fn heading(title: str) -> str {
+    if date_of(title) is .Some(d) {
+        return "${std.time.weekday_long(std.time.weekday(d))}, ${std.time.month_long(d.month)} ${d.day.to_u64()}, ${d.year}"
+    }
+    title.clone()
+}
+
