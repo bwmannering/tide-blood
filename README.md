@@ -1,6 +1,8 @@
 # Tide (Blood)
 
-[Tide](https://github.com/bwmannering/tide), written only in [Blood](https://github.com/anomalyco/blood). An experiment to see how fast a notes app can be. The Rust Tide is the one to rely on.
+**A daily note-taking app.** Good for work, school and journaling.
+
+This is [Tide](https://github.com/bwmannering/tide), written only in [Blood](https://github.com/anomalyco/blood). An experiment to see how fast a notes app can be. The Rust Tide is the one to rely on.
 
 It uses the same Markdown files (`days/2026-12-29.md`, `pages/**/Name.md`), so both can open the same vault.
 
