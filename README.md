@@ -1,12 +1,14 @@
 # Tide (Blood)
 
-**A daily note-taking app.** Good for work, school and journaling.
+**A daily note-taking app.** Good for work, school, journaling and code.
 
 ![Today's page in the Blood Tide theme](docs/today.png)
 
 This is [Tide](https://github.com/bwmannering/tide) written again, only in [Blood](https://github.com/anomalyco/blood), a language that came out in December 2026. It started as a test of how fast a notes app can be. A letter is on the screen 6 ms after you press the key.
 
-[Install](#install) · [Speed](#speed) · [Tide in Rust](https://github.com/bwmannering/tide) · [Buy me a coffee](https://www.buymeacoffee.com/bwmannering)
+[Install](#install) · [For developers](#for-developers) · [Speed](#speed) · [Tide in Rust](https://github.com/bwmannering/tide)
+
+<a href="https://www.buymeacoffee.com/bwmannering"><img src="docs/coffee.svg" alt="Buy me a coffee" height="44"></a>
 
 ## Pick your Tide
 
@@ -41,10 +43,16 @@ Then open `dist/Tide (Blood).exe`. Your notes are kept in `Blood Tide` in your h
 - Earlier versions, a trash folder, and export to Markdown, web page or JSON
 - Six color themes, one of them Blood Tide, and five typefaces
 
-<p>
-  <img src="docs/map.png" alt="The brain map" width="49%">
-  <img src="docs/code.png" alt="A note with to-dos and code" width="49%">
-</p>
+![The brain map](docs/map.png)
+
+## For developers
+
+![A note with Python code in color](docs/code.png)
+
+- **Code blocks** with colors for over 20 languages and a Copy button. Type three backticks and a language, or use the `/` menu.
+- **Plain Markdown files** in normal folders, so your notes work with Git, grep and your editor.
+- **Keyboard first.** `Ctrl+K` to search, `Ctrl+N` for a note, `Ctrl+Tab` between tabs.
+- **Yours to change.** MIT licensed, and a whole desktop app in Blood to read through. [Where things are](CONTRIBUTING.md).
 
 ## Speed
 
