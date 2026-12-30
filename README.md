@@ -6,6 +6,18 @@ It uses the same Markdown files (`days/2026-12-29.md`, `pages/**/Name.md`), so b
 
 It is free. If it is good to you, you can [buy me a coffee](https://www.buymeacoffee.com/bwmannering).
 
+## Pick your Tide
+
+The same app, written twice. Both open the same folder of notes, so you can try one, then the other, and keep whichever you like.
+
+| | [Tide](https://github.com/bwmannering/tide) | **Tide (Blood)** (you are here) |
+|---|---|---|
+| Written in | Rust, with a JavaScript text editor | Blood, all of it |
+| Runs on | Windows and Linux | Windows |
+| Pick it for | Every day. This is the steady one | Speed, and the fun of a brand new language |
+| A letter on the screen | 10.8 ms | 6.1 ms |
+| Only here | Open windows update each other at once | Blood Tide, a dark red theme |
+
 ## State
 
 Everything the Rust one does for writing and finding notes is here: live Markdown with marks that hide, to-dos to check, links, #tags and @people, the `/` and `[[` menus, code blocks in color with a Copy button, a formatting bar, focus mode, photos, tabs, two notes side by side, extra windows, folders, bookmarks, drag and drop, renaming that fixes links, a trash folder, earlier versions, search, All notes, the calendar with its slide and year jump, the notes made on each day, the 2D and 3D map with physics and a time bar, vaults, export (Markdown, one file, web page, JSON), "Open in Tide" for files from anywhere, the cloud page, themes, accents, fonts, and a top bar that is part of the window.
@@ -58,6 +70,10 @@ The fonts are copied next to the program. Then `"Tide (Blood).exe" FOLDER`, wher
 `vault.blood` is the files, `page.blood` the text being written, `marks.blood` what Markdown marks mean, `code.blood` the colors of code (the same rules as `editor/code.js` in the Rust app), `paper.blood` which words go on which row, `web.blood` the map, `offer.blood` the menus while writing, `export.blood` exporting, `system.blood` what Windows is asked, `app.blood` what happens on each press, `draw.blood`, `views.blood` and `sea.blood` what is drawn, `main.blood` the window.
 
 `TIDE_LOOK` picks what `--look` draws: `map`, `settings`, `marks`, `beside`, `export` and so on. `TIDE_LOOK=map` with `--bench` times the map.
+
+## License
+
+MIT, see `LICENSE`.
 
 Fonts: Literata, STIX Two, Source Serif, Plex Serif and Grenze, all under the SIL Open Font License (see `fonts`).
 
