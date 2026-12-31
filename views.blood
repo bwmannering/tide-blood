@@ -639,6 +639,8 @@ fn settings(s: App, k: Kit, inner: f32, mut v: ui.View<Msg>) {
         for (x, c) in trims { if s.look.accent == x { at = names.len() }; names.push(x.clone()); colors.push(c) }
         v.row("accents", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 12.0, bottom: 0.0 } }) { mut v => choice(mut v, k, "pick", at, names.view_of(), colors.view_of(), { i => Msg.Accent(names[i].clone()) }) }
     }
+    part(s, k, "h-icon", "App icon", mut v)
+    choice(mut v, k, "icons", if s.look.plain { 1 } else { 0 }, ["Match my theme", "Minimal"], [], { i => Msg.Plain(i == 1) })
     part(s, k, "h-face", "Font", mut v)
     let (m, each) = columns(inner, 230.0 * u, 10.0)
     v.col("faces", ui.Box { gap: 10.0 }) { mut v =>

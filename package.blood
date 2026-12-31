@@ -5,11 +5,11 @@ Package {
     entry: "tide.main"
     // Only for what Windows alone knows: the top bar, starting another window, and showing a folder.
     ffi: Ffi {
-        symbols: ["blood_win_hwnd_for_host", "blood_win_set_titlebar", "blood_win_set_caption_look", "ShellExecuteW", "GlobalAlloc", "GlobalFree", "GlobalSize", "GlobalLock", "GlobalUnlock", "RtlMoveMemory", "GetOpenFileNameW", "RegisterClipboardFormatW", "OpenClipboard", "CloseClipboard", "GetClipboardData", "DragQueryFileW", "IsIconic", "MessageBoxW", "RegSetKeyValueW", "RegGetValueW", "RegDeleteKeyValueW", "RegDeleteTreeW", "SHChangeNotify"]
+        symbols: ["blood_win_hwnd_for_host", "blood_win_set_titlebar", "blood_win_set_caption_look", "ShellExecuteW", "GlobalAlloc", "GlobalFree", "GlobalSize", "GlobalLock", "GlobalUnlock", "RtlMoveMemory", "GetOpenFileNameW", "RegisterClipboardFormatW", "OpenClipboard", "CloseClipboard", "GetClipboardData", "DragQueryFileW", "IsIconic", "MessageBoxW", "RegSetKeyValueW", "RegGetValueW", "RegDeleteKeyValueW", "RegDeleteTreeW", "SHChangeNotify", "GetDpiForWindow", "CreateIconFromResourceEx", "DestroyIcon", "SendMessageW"]
         // No black console box behind the window.
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"], libs: ["shell32", "user32", "comdlg32", "advapi32"] }
     }
-    windows: Windows { product: "Tide (Blood)", description: "Tide (Blood)" }
+    windows: Windows { icon: "tide.ico", product: "Tide (Blood)", description: "Tide (Blood)" }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }

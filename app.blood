@@ -260,6 +260,7 @@ pub enum Msg {
     Size(u64)
     Skip
     Asks(bool)
+    Plain(bool)
     /// Starts writing with the question of the day.
     Answer
     Seek
@@ -549,6 +550,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .NewNote(folder) => { s.menu = .None; s.find.set(""); s.new_note(folder); cmds.focus(page_id()) }
         .NewTab => { s.find.set(""); s.new_note(""); cmds.focus(page_id()) }
+        .Plain(on) => { s.look.plain = on; s.jobs.push(.Look) }
         .Asks(on) => { s.look.asks = on; s.jobs.push(.Look) }
         .Answer => {
             s.page.move_to(0, false)

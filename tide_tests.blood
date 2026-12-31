@@ -1053,3 +1053,22 @@ test "the whole app: code is copied, and gets a language" {
         assert b.s.offer is .None
     }
 }
+
+test "the icon is a moon over two waves, in the colors of the theme" {
+    for boxed in [true, false] {
+        let dress = dress_of("Hull", false)
+        let all = badge(64, dress, boxed)
+        assert all.len() == 40 + 64 * 64 * 4 + 512
+        assert pixel(all, 32, 19) == (dress[1], 255) && pixel(all, 29, 50) == (dress[3], 255)
+        assert pixel(all, 0, 0).1 == 0
+        assert pixel(all, 32, 5).0 == (if boxed { dress[0] } else { dress[1] })
+    }
+    assert dress_of("Deep", true)[1] != dress_of("Deep", false)[1] && dress_of("Blood Tide", true)[0] == 0x130709
+    assert Look.read(Look { plain: true }.write()).plain && !Look.read("icon = theme").plain
+}
+
+/// One dot of a picture that starts at the bottom, and how solid it is.
+priv fn pixel(all: Vec<u8>, x: u64, y: u64) -> (u32, u32) {
+    let i = 40 + ((63 - y) * 64 + x) * 4
+    ((all[i + 2].to_u32() << 16) | (all[i + 1].to_u32() << 8) | all[i].to_u32(), all[i + 3].to_u32())
+}

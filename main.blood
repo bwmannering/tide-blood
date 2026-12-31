@@ -197,6 +197,7 @@ priv fn window(mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, mut ev: buf<
     let moving = false
     let bar: Vec<f32> = []
     let buttons = ""
+    let worn = Worn {}
     // Text that moves goes by whole pixels, or it is soft until it stops and then snaps.
     sh.keep_sharp(true)
     let heard = before
@@ -226,6 +227,7 @@ priv fn window(mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, mut ev: buf<
         // Each typeface takes a moment to read, so that is done one at a time while nothing else goes on, and Settings opens at once.
         if first.kind != 0 || moving { heard = s.now }
         if !s.sampled && s.view is .Settings { while s.sample(mut sh, fonts) {}; w.invalidate() } else if !s.sampled && s.now > heard + 700000000 { let _ = s.sample(mut sh, fonts); heard = s.now - 600000000 }
+        worn.wear(sh.host_handle(), s.look)
         let look = "${s.look.theme} ${s.look.accent} ${s.calm}"
         if look != buttons {
             // Minimize, maximize and close, drawn like the other small buttons. While focusing they show when pointed at.

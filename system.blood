@@ -53,6 +53,14 @@ pub extern service Windows {
     fn drop_all(root: Option<Handle>, @ptr at: [u16]) -> i32 = "RegDeleteTreeW"
     @target(os: "windows")
     fn changed(event: i32, flags: u32, one: Option<Handle>, two: Option<Handle>) = "SHChangeNotify"
+    @target(os: "windows")
+    fn dots(hwnd: Option<Handle>) -> u32 = "GetDpiForWindow"
+    @target(os: "windows")
+    fn make_icon(@ptr bits: [u8], n: u32, icon: i32, version: u32, wide: i32, high: i32, flags: u32) -> Option<Handle> = "CreateIconFromResourceEx"
+    @target(os: "windows")
+    fn drop_icon(it: Option<Handle>) -> i32 = "DestroyIcon"
+    @target(os: "windows")
+    fn send(hwnd: Option<Handle>, what: u32, which: u64, it: Option<Handle>) -> i64 = "SendMessageW"
 }
 
 /// Photos from outside, so tests can do without Windows.
@@ -263,6 +271,37 @@ pub fn is_offered(command: str) -> bool needs { Windows, std.sys.Env } {
     let n: u64 = 0
     while n < 4095 && room.get(n) != 0 { n += 1 }
     (std.sys.utf16_slice_to_utf8(std.buf.slice_mut<u16>(mut room, 0, n)) catch { _ => "" }) == command
+}
+
+/// Whether the taskbar is light, which Windows keeps apart from how programs look.
+priv fn light_taskbar() -> bool needs { Windows, std.sys.Env } {
+    let room: buf<u16> = std.buf.filled<u16>(2, 0)
+    let long: buf<u32> = std.buf.filled<u32>(1, 4)
+    // 16 asks for a number.
+    let done = Windows.get_value(USER, below("Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").view_of(), std.sys.utf8_to_utf16_nul("SystemUsesLightTheme").view_of(), 16, .None, mut std.buf.slice_mut<u16>(mut room, 0, 2), mut std.buf.slice_mut<u32>(mut long, 0, 1))
+    done == 0 && room.get(0) != 0
+}
+
+/// The icon a window wears, and what it was made for.
+pub struct Worn { for_: str = "", icons: Vec<Handle> = [] }
+
+/// Puts the icon in the colors of the theme on the window and the taskbar, if it is not there yet.
+pub fn Worn.wear(mut w: Worn, host: u64, look: Look) needs { Windows, std.sys.Env } {
+    let hwnd = Windows.handle_of(host)
+    let dots = Windows.dots(hwnd)
+    let now = "${look.theme} ${look.plain} $dots"
+    if now == w.for_ || dots == 0 { return }
+    w.for_ = now
+    let dress = dress_of(look.theme, look.plain && light_taskbar())
+    let old = std.mem.take(mut w.icons)
+    // Windows makes the smaller sizes itself, sharpest from twice as big. 0x80 puts an icon on a window: 0 the small one, 1 the big one.
+    for which in 0..2u64 {
+        let size = (if which == 0 { 32u64 } else { 48u64 }) * dots.to_u64() / 96
+        let bits = badge(size, dress, !look.plain)
+        let icon = Windows.make_icon(bits.view_of(), bits.len().to_u32(), 1, 0x30000, size.to_i32(), size.to_i32(), 0)
+        if icon is .Some(it) { let _ = Windows.send(hwnd, 0x80, which, icon); w.icons.push(it) }
+    }
+    for it in old { let _ = Windows.drop_icon(.Some(it)) }
 }
 
 /// Says something before there is a window to say it in.
