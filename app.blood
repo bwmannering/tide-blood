@@ -831,7 +831,7 @@ priv fn App.one(mut s: App, job: Job) needs { std.sys.Fs, std.sys.Clock, std.tas
             s.visit(.Note(title.clone()))
         }
         .Look => if s.root.len() > 0 {
-            try { std.sys.write_text("${s.root}/blood-tide-settings.txt", s.look.write())? } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not save the settings." } }
+            try { std.sys.Fs.make_dir_all(s.root)?; std.sys.write_text("${s.root}/blood-tide-settings.txt", s.look.write())? } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not save the settings." } }
         }
         .ListVaults => { s.vaults = vaults_in(s.root); s.counts = s.vaults.map({ v => notes_under("${s.root}/$v") }) }
         .Offer(on) => {

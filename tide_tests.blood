@@ -980,6 +980,23 @@ test "a single file from anywhere keeps its form, its place and its versions" {
     }
 }
 
+test "settings and bookmarks are kept before there is a first note" {
+    provide { std.sys.MemFs, std.sys.Clock = std.sys.Clock.Live, ui.WindowHost, std.tasks.Tasks = std.tasks.Tasks.Deterministic, Desk = Desk.None } {
+        let s = App.start("/home/New")
+        let sh = ui.Window.open(s.w, s.h, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless)
+        let w = ui.Scene.open<Msg>(1024, s.w, s.h)
+        let b = Bench { s: move s, sh: move sh, w: move w }
+        b.turn()
+        b.tell(.Icon("Kelp", false))
+        assert b.s.trouble == ""
+        assert App.start("/home/New").look.icon == "Kelp"
+        b.s.jobs.push(.Pin(b.s.title()))
+        b.pass()
+        assert b.s.trouble == ""
+        assert std.sys.Fs.exists("/home/New/My notes/pinned.txt")?
+    }
+}
+
 test "what is not text is left alone, and notes of a vault are known" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/away")?

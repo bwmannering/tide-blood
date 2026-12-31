@@ -332,7 +332,7 @@ priv fn Vault.write_pins(v: Vault) needs { std.sys.Fs } fails { Trouble } {
     let all = ""
     for p in v.pins { all.push(p); all.push("\n") }
     let to = "${v.dir}/pinned.txt"
-    try { std.sys.write_text("$to.part", all)?; std.sys.Fs.rename("$to.part", to)? } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not save the bookmarks." } }
+    try { std.sys.Fs.make_dir_all(v.dir)?; std.sys.write_text("$to.part", all)?; std.sys.Fs.rename("$to.part", to)? } catch { std.sys.IoError { .. } => fail Trouble { why: "Could not save the bookmarks." } }
 }
 
 // When each note was made: a day and a name to a line in the vault's own `made.txt`, so it travels with the notes.
