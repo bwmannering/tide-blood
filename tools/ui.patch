@@ -322,7 +322,7 @@
  // -----------------------------------------------------------------------------
  // Windows internal helper exports (declared in ui_win.h)
  // -----------------------------------------------------------------------------
-@@ -3530,6 +3617,78 @@ uint32_t blood_win_set_window_opacity(void *hwnd, float alpha) {
+@@ -3530,6 +3617,80 @@ uint32_t blood_win_set_window_opacity(void *hwnd, float alpha) {
      return 1u;
  }
  
@@ -343,9 +343,9 @@
 +    return 1u;
 +}
 +
-+// Gives an icon file to every shortcut that opens this program: in the Start menu, on the desktop and pinned to the taskbar.
-+// Windows shows the one of the shortcut on the taskbar, not the window's. Returns how many changed.
-+uint32_t blood_win_set_shortcut_icon(const uint16_t *icon) {
++// Gives an icon file to every shortcut that opens this program, if `put` is set: in the Start menu, on the desktop and pinned to the taskbar.
++// Windows shows the one of the shortcut on the taskbar, not the window's. Returns how many had another icon.
++uint32_t blood_win_set_shortcut_icon(const uint16_t *icon, uint32_t put) {
 +    static const GUID shell_link = { 0x00021401, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 +    static const GUID as_link = { 0x000214F9, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 +    static const GUID as_file = { 0x0000010B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
@@ -371,10 +371,12 @@
 +            if (link->lpVtbl->QueryInterface(link, &as_file, (void **)&file) == S_OK) {
 +                if (file->lpVtbl->Load(file, at, STGM_READWRITE) == S_OK
 +                    && link->lpVtbl->GetPath(link, was, 1024, NULL, 0u) == S_OK && lstrcmpiW(was, me) == 0
-+                    && link->lpVtbl->GetIconLocation(link, was, 1024, &which) == S_OK && lstrcmpiW(was, (const wchar_t *)icon) != 0
-+                    && link->lpVtbl->SetIconLocation(link, (const wchar_t *)icon, 0) == S_OK && file->lpVtbl->Save(file, at, TRUE) == S_OK) {
-+                    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, at, NULL);
-+                    changed++;
++                    && link->lpVtbl->GetIconLocation(link, was, 1024, &which) == S_OK) {
++                    if (lstrcmpiW(was, (const wchar_t *)icon) != 0) {
++                        changed++;
++                        if (put && link->lpVtbl->SetIconLocation(link, (const wchar_t *)icon, 0) == S_OK) (void)file->lpVtbl->Save(file, at, TRUE);
++                    }
++                    if (put) SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, at, NULL);
 +                }
 +                (void)file->lpVtbl->Release(file);
 +            }
@@ -401,7 +403,7 @@
  uint32_t blood_win_set_titlebar(
      void *hwnd, float height_pt, uint32_t flags,
      const float *client_rects_xywh, uint32_t rect_count
-@@ -4301,7 +4460,9 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+@@ -4301,7 +4462,9 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
      }
  
      if (ui_shell_core_is_closing(&s->core)) return 0uLL;
@@ -412,7 +414,7 @@
      if (ui_shell_core_is_closing(&s->core)) return 0uLL;
  
      uint64_t now = mono_ns();
-@@ -4425,7 +4586,7 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+@@ -4425,7 +4588,7 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
                  ui_host_table_end_borrow(&g_shells, sib_ids[k]);
              }
          }
@@ -421,7 +423,7 @@
          if (ui_shell_core_is_closing(&s->core)) return 0uLL;
      }
  
-@@ -4448,6 +4609,8 @@ uint64_t blood_ui_poll_live(
+@@ -4448,6 +4611,8 @@ uint64_t blood_ui_poll_live(
      UiLiveEventFn on_live, uint64_t ctx
  ) {
      if (!ev_buf || ev_cap == 0uLL || tl_win_in_live_cb) return 0uLL;
@@ -430,7 +432,7 @@
      bool entered = on_live && win_live_enter(host);
  
      UiLiveEventFn prev_fn = tl_win_live_fn;
-@@ -5158,19 +5321,30 @@ static void win_stamp_caption_buttons(
+@@ -5158,19 +5323,30 @@ static void win_stamp_caption_buttons(
      const uint32_t no_clip = UI_NO_CLIP;
  
      for (uint32_t i = 0u; i < 3u; i++) {
@@ -465,7 +467,7 @@
                  // Windows 11 close hover #C42B1C (90% alpha when pressed), linear premultiplied.
                  float a = pressed ? 0.90f : 1.0f;
                  q.fill = ui_f16x4(
-@@ -5194,6 +5368,12 @@ static void win_stamp_caption_buttons(
+@@ -5194,6 +5370,12 @@ static void win_stamp_caption_buttons(
  
          bool use_fluent = has_icon_face && ui_text_has_icon_glyph(txt, cps[i]);
          const char *glyph = use_fluent ? fluent[i] : fallback[i];
@@ -478,7 +480,7 @@
          size_t gl = strlen(glyph);
          if (et + gl > 16u) continue;
          memcpy(cf->text + cf->tlen + et, glyph, gl);
-@@ -5223,6 +5403,13 @@ static void win_stamp_caption_buttons(
+@@ -5223,6 +5405,13 @@ static void win_stamp_caption_buttons(
              tr.rgba[0] = 255u; tr.rgba[1] = 255u; tr.rgba[2] = 255u;
              tr.rgba[3] = pressed ? 196u : ((active || hovered) ? 255u : 110u);
          }
@@ -492,7 +494,7 @@
          cf->runs[cf->rn + er++] = tr;
          et += gl;
      }
-@@ -5527,6 +5714,15 @@ uint64_t blood_ui_present_frame(
+@@ -5527,6 +5716,15 @@ uint64_t blood_ui_present_frame(
                  (void)DwmFlush();
              }
              (void)DwmFlush();

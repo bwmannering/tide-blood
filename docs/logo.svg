@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Tide">
 <clipPath id="moon"><circle cx="128" cy="128" r="84"/></clipPath>
-<rect x="10" y="10" width="236" height="236" rx="56" fill="#130709"/>
-<g clip-path="url(#moon)">
+<rect width="256" height="256" rx="58" fill="#130709"/>
+<g transform="translate(128 128) scale(1.262) translate(-128 -128)" clip-path="url(#moon)">
 <circle cx="128" cy="128" r="86" fill="#d8323a"/>
 <path d="M0 172C40 176 84 170 124 156S212 134 256 150V256H0z" fill="#8c1820"/>
 <path d="M0 180C44 160 92 160 132 178S216 196 256 174V256H0z" fill="#4a0b12"/>

@@ -1059,9 +1059,9 @@ test "the icon is a moon over two waves, in the colors of the theme" {
         let dress = dress_of("Hull", false)
         let all = badge(64, dress, boxed)
         assert all.len() == 40 + 64 * 64 * 4 + 512
-        assert pixel(all, 32, 19) == (dress[1], 255) && pixel(all, 29, 50) == (dress[3], 255)
+        assert pixel(all, 32, 19) == (dress[1], 255) && pixel(all, 29, 54) == (dress[3], 255)
         assert pixel(all, 0, 0).1 == 0
-        assert pixel(all, 32, 5).0 == (if boxed { dress[0] } else { dress[1] })
+        assert pixel(all, 32, 2).0 == (if boxed { dress[0] } else { dress[1] })
     }
     assert dress_of("Deep", true)[1] != dress_of("Deep", false)[1] && dress_of("Blood Tide", true)[0] == 0x130709
     let kept = Look.read(Look { plain: true, icon: "Hull" }.write())
