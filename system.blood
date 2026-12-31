@@ -62,9 +62,11 @@ pub extern service Windows {
     @target(os: "windows")
     fn send(hwnd: Option<Handle>, what: u32, which: u64, it: Option<Handle>) -> i64 = "SendMessageW"
     @target(os: "windows")
-    fn on_shortcuts(@ptr icon: [u16], put: u32) -> u32 = "blood_win_set_shortcut_icon"
+    fn on_shortcuts(@ptr icon: [u16], pins: u32, put: u32) -> u32 = "blood_win_set_shortcut_icon"
     @target(os: "windows")
     fn on_taskbar(hwnd: Option<Handle>, on: u32) -> u32 = "blood_win_show_on_taskbar"
+    @target(os: "windows")
+    fn own_icon() = "blood_win_own_taskbar_icon"
 }
 
 /// Photos from outside, so tests can do without Windows.
@@ -286,7 +288,7 @@ pub fn light_taskbar() -> bool needs { Windows, std.sys.Env } {
     done == 0 && room.get(0) != 0
 }
 
-/// The icon a window wears and what it was made for. Shortcuts and the taskbar follow in steps, each when `next` comes.
+/// The icon a window wears and what it was made for. Shortcuts follow in steps, each when `next` comes.
 pub struct Worn { for_: str = "", icons: Vec<Handle> = [], step: u8 = 0, next: u64 = 0, away: bool = false }
 
 /// Puts the icon in the colors of the theme on the window and the taskbar, if it is not there yet.
@@ -315,26 +317,29 @@ pub fn Worn.wear(mut w: Worn, host: u64, look: Look, now_ns: u64) needs { Window
     for it in old { let _ = Windows.drop_icon(.Some(it)) }
 }
 
-/// The icon outside the window: the taskbar takes it from the shortcut that opens this program, whether it is open or not.
-/// Windows does not look at a shortcut again while its window is there. So the window goes away, the shortcut changes, and it comes back.
-/// It can miss the first change of a shortcut for up to three seconds, so steps 4 to 6 do it all once more.
+/// The icon on the shortcuts. The taskbar shows the window's own, unless the program is pinned: then it shows the pin's.
+/// Windows does not look at a pin again while its window is there. So the window goes away, the pin changes, and it comes back.
 priv fn Worn.outside(mut w: Worn, hwnd: Option<Handle>, theme: str, plain: bool, now_ns: u64) needs { Windows, std.sys.Env, std.sys.Fs, std.os.Libc } {
     let file = icon_file(theme, plain, plain && light_taskbar())
     let path = std.sys.utf8_to_utf16_nul(file.replace("/", "\\"))
-    if file.len() == 0 || (w.step == 1 && Windows.on_shortcuts(path.view_of(), 0) == 0) { w.step = 0; return }
-    if w.step == 1 || w.step == 4 {
+    if w.step == 1 {
+        w.step = 0
+        if file.len() == 0 { return }
+        let _ = Windows.on_shortcuts(path.view_of(), 0, 1)
+        if Windows.on_shortcuts(path.view_of(), 1, 0) == 0 { return }
         let _ = Windows.on_taskbar(hwnd, 0)
         w.away = true
+        w.step = 2
         w.next = now_ns + 150000000
-    } else if w.step == 2 || w.step == 5 {
-        let _ = Windows.on_shortcuts(path.view_of(), 1)
+    } else if w.step == 2 {
+        let _ = Windows.on_shortcuts(path.view_of(), 1, 1)
+        w.step = 3
         w.next = now_ns + 300000000
     } else {
         let _ = Windows.on_taskbar(hwnd, 1)
         w.away = false
-        w.next = now_ns + 3500000000
+        w.step = 0
     }
-    w.step = if w.step == 6 { 0 } else { w.step + 1 }
 }
 
 /// The file an icon is in, beside the program. It is written the first time it is needed, each under a name of its own, as Windows remembers what a file looked like.

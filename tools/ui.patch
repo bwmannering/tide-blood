@@ -322,7 +322,7 @@
  // -----------------------------------------------------------------------------
  // Windows internal helper exports (declared in ui_win.h)
  // -----------------------------------------------------------------------------
-@@ -3530,6 +3617,80 @@ uint32_t blood_win_set_window_opacity(void *hwnd, float alpha) {
+@@ -3530,6 +3617,128 @@ uint32_t blood_win_set_window_opacity(void *hwnd, float alpha) {
      return 1u;
  }
  
@@ -343,43 +343,91 @@
 +    return 1u;
 +}
 +
-+// Gives an icon file to every shortcut that opens this program, if `put` is set: in the Start menu, on the desktop and pinned to the taskbar.
-+// Windows shows the one of the shortcut on the taskbar, not the window's. Returns how many had another icon.
-+uint32_t blood_win_set_shortcut_icon(const uint16_t *icon, uint32_t put) {
++// Opens a shortcut if it is one to the program at `me`. Both that come back are the caller's to release.
++static bool win_my_shortcut(const wchar_t *at, const wchar_t *me, IShellLinkW **link, IPersistFile **file) {
 +    static const GUID shell_link = { 0x00021401, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 +    static const GUID as_link = { 0x000214F9, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 +    static const GUID as_file = { 0x0000010B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
-+    static const int folders[3] = { CSIDL_PROGRAMS, CSIDL_DESKTOPDIRECTORY, CSIDL_APPDATA };
-+    wchar_t me[1024], at[1024], was[1024];
++    wchar_t to[1024];
++    if (CoCreateInstance(&shell_link, NULL, CLSCTX_INPROC_SERVER, &as_link, (void **)link) != S_OK) return false;
++    if ((*link)->lpVtbl->QueryInterface(*link, &as_file, (void **)file) == S_OK) {
++        if ((*file)->lpVtbl->Load(*file, at, STGM_READWRITE) == S_OK
++            && (*link)->lpVtbl->GetPath(*link, to, 1024, NULL, 0u) == S_OK && lstrcmpiW(to, me) == 0) return true;
++        (void)(*file)->lpVtbl->Release(*file);
++    }
++    (void)(*link)->lpVtbl->Release(*link);
++    return false;
++}
++
++static const wchar_t WIN_PINS[] = L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar";
++
++// Has the taskbar show the icon of this program's windows, as it changes. Left to itself Windows shows the one of a shortcut.
++// Call it before the first window. A pin only holds the windows if both have the same name or neither has one, so then the pin decides.
++void blood_win_own_taskbar_icon(void) {
++    static const GUID as_props = { 0x886D8EEB, 0x8CF2, 0x4446, { 0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99 } };
++    static const PROPERTYKEY name_key = { { 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } }, 5u };
++    wchar_t me[1024], dir[MAX_PATH], at[1024], name[160];
++    DWORD len = GetModuleFileNameW(NULL, me, 1024u);
++    if (len == 0u || len >= 1024u) return;
++    uint32_t mark = 0x811C9DC5u;
++    for (DWORD i = 0u; i < len; i++) mark = (mark ^ (uint32_t)towlower(me[i])) * 0x01000193u;
++    (void)swprintf(name, 160, L"Blood.%08x", mark);
++    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
++    bool pinned = false;
++    WIN32_FIND_DATAW hit;
++    HANDLE all = INVALID_HANDLE_VALUE;
++    if (SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0u, dir) == S_OK && swprintf(at, 1024, L"%ls%ls\\*.lnk", dir, WIN_PINS) > 0) all = FindFirstFileW(at, &hit);
++    if (all != INVALID_HANDLE_VALUE) {
++        do {
++            IShellLinkW *link = NULL;
++            IPersistFile *file = NULL;
++            if (swprintf(at, 1024, L"%ls%ls\\%ls", dir, WIN_PINS, hit.cFileName) < 0 || !win_my_shortcut(at, me, &link, &file)) continue;
++            IPropertyStore *props = NULL;
++            PROPVARIANT its;
++            memset(&its, 0, sizeof its);
++            pinned = true;
++            name[0] = 0;
++            if (link->lpVtbl->QueryInterface(link, &as_props, (void **)&props) == S_OK) {
++                if (props->lpVtbl->GetValue(props, &name_key, &its) == S_OK && its.vt == VT_LPWSTR && its.pwszVal && wcslen(its.pwszVal) < 160u) wcscpy(name, its.pwszVal);
++                if (its.vt == VT_LPWSTR) CoTaskMemFree(its.pwszVal);
++                (void)props->lpVtbl->Release(props);
++            }
++            (void)file->lpVtbl->Release(file);
++            (void)link->lpVtbl->Release(link);
++        } while (!pinned && FindNextFileW(all, &hit));
++        (void)FindClose(all);
++    }
++    if (name[0]) (void)SetCurrentProcessExplicitAppUserModelID(name);
++    if (SUCCEEDED(com)) CoUninitialize();
++}
++
++// Gives an icon file to every shortcut that opens this program: in the Start menu and on the desktop, or with `pins` those on the taskbar.
++// `put` 0 only looks. Returns how many had another icon.
++uint32_t blood_win_set_shortcut_icon(const uint16_t *icon, uint32_t pins, uint32_t put) {
++    static const int folders[2] = { CSIDL_PROGRAMS, CSIDL_DESKTOPDIRECTORY };
++    wchar_t me[1024], at[1024], was[1024], dir[MAX_PATH];
 +    DWORD len = GetModuleFileNameW(NULL, me, 1024u);
 +    if (!icon || len == 0u || len >= 1024u) return 0u;
 +    uint32_t changed = 0u;
-+    for (int i = 0; i < 3; i++) {
-+        wchar_t dir[MAX_PATH], find[1024];
-+        if (SHGetFolderPathW(NULL, folders[i], NULL, 0u, dir) != S_OK) continue;
-+        const wchar_t *more = i == 2 ? L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar" : L"";
-+        if (swprintf(find, 1024, L"%ls%ls\\*.lnk", dir, more) < 0) continue;
++    for (int i = 0; i < (pins ? 1 : 2); i++) {
++        if (SHGetFolderPathW(NULL, pins ? CSIDL_APPDATA : folders[i], NULL, 0u, dir) != S_OK) continue;
++        const wchar_t *more = pins ? WIN_PINS : L"";
++        if (swprintf(at, 1024, L"%ls%ls\\*.lnk", dir, more) < 0) continue;
 +        WIN32_FIND_DATAW hit;
-+        HANDLE all = FindFirstFileW(find, &hit);
++        HANDLE all = FindFirstFileW(at, &hit);
 +        if (all == INVALID_HANDLE_VALUE) continue;
 +        do {
 +            IShellLinkW *link = NULL;
 +            IPersistFile *file = NULL;
 +            int which = 0;
-+            if (swprintf(at, 1024, L"%ls%ls\\%ls", dir, more, hit.cFileName) < 0) continue;
-+            if (CoCreateInstance(&shell_link, NULL, CLSCTX_INPROC_SERVER, &as_link, (void **)&link) != S_OK) continue;
-+            if (link->lpVtbl->QueryInterface(link, &as_file, (void **)&file) == S_OK) {
-+                if (file->lpVtbl->Load(file, at, STGM_READWRITE) == S_OK
-+                    && link->lpVtbl->GetPath(link, was, 1024, NULL, 0u) == S_OK && lstrcmpiW(was, me) == 0
-+                    && link->lpVtbl->GetIconLocation(link, was, 1024, &which) == S_OK) {
-+                    if (lstrcmpiW(was, (const wchar_t *)icon) != 0) {
-+                        changed++;
-+                        if (put && link->lpVtbl->SetIconLocation(link, (const wchar_t *)icon, 0) == S_OK) (void)file->lpVtbl->Save(file, at, TRUE);
-+                    }
-+                    if (put) SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, at, NULL);
++            if (swprintf(at, 1024, L"%ls%ls\\%ls", dir, more, hit.cFileName) < 0 || !win_my_shortcut(at, me, &link, &file)) continue;
++            if (link->lpVtbl->GetIconLocation(link, was, 1024, &which) == S_OK && lstrcmpiW(was, (const wchar_t *)icon) != 0) {
++                changed++;
++                if (put && link->lpVtbl->SetIconLocation(link, (const wchar_t *)icon, 0) == S_OK && file->lpVtbl->Save(file, at, TRUE) == S_OK) {
++                    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, at, NULL);
 +                }
-+                (void)file->lpVtbl->Release(file);
 +            }
++            (void)file->lpVtbl->Release(file);
 +            (void)link->lpVtbl->Release(link);
 +        } while (FindNextFileW(all, &hit));
 +        (void)FindClose(all);
@@ -387,7 +435,7 @@
 +    return changed;
 +}
 +
-+// Takes a window off the taskbar or puts it back, as an open window's place there keeps the icon it came with.
++// Takes a window off the taskbar or puts it back. Windows does not look at a pin again while its window is there.
 +uint32_t blood_win_show_on_taskbar(void *hwnd, uint32_t on) {
 +    static const GUID taskbar = { 0x56FDF344, 0xFD6D, 0x11D0, { 0x95, 0x8A, 0, 0x60, 0x97, 0xC9, 0xA0, 0x90 } };
 +    static const GUID as_list = { 0x56FDF342, 0xFD6D, 0x11D0, { 0x95, 0x8A, 0, 0x60, 0x97, 0xC9, 0xA0, 0x90 } };
@@ -403,7 +451,7 @@
  uint32_t blood_win_set_titlebar(
      void *hwnd, float height_pt, uint32_t flags,
      const float *client_rects_xywh, uint32_t rect_count
-@@ -4301,7 +4462,9 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+@@ -4301,7 +4510,9 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
      }
  
      if (ui_shell_core_is_closing(&s->core)) return 0uLL;
@@ -414,7 +462,7 @@
      if (ui_shell_core_is_closing(&s->core)) return 0uLL;
  
      uint64_t now = mono_ns();
-@@ -4425,7 +4588,7 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+@@ -4425,7 +4636,7 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
                  ui_host_table_end_borrow(&g_shells, sib_ids[k]);
              }
          }
@@ -423,7 +471,7 @@
          if (ui_shell_core_is_closing(&s->core)) return 0uLL;
      }
  
-@@ -4448,6 +4611,8 @@ uint64_t blood_ui_poll_live(
+@@ -4448,6 +4659,8 @@ uint64_t blood_ui_poll_live(
      UiLiveEventFn on_live, uint64_t ctx
  ) {
      if (!ev_buf || ev_cap == 0uLL || tl_win_in_live_cb) return 0uLL;
@@ -432,7 +480,7 @@
      bool entered = on_live && win_live_enter(host);
  
      UiLiveEventFn prev_fn = tl_win_live_fn;
-@@ -5158,19 +5323,30 @@ static void win_stamp_caption_buttons(
+@@ -5158,19 +5371,30 @@ static void win_stamp_caption_buttons(
      const uint32_t no_clip = UI_NO_CLIP;
  
      for (uint32_t i = 0u; i < 3u; i++) {
@@ -467,7 +515,7 @@
                  // Windows 11 close hover #C42B1C (90% alpha when pressed), linear premultiplied.
                  float a = pressed ? 0.90f : 1.0f;
                  q.fill = ui_f16x4(
-@@ -5194,6 +5370,12 @@ static void win_stamp_caption_buttons(
+@@ -5194,6 +5418,12 @@ static void win_stamp_caption_buttons(
  
          bool use_fluent = has_icon_face && ui_text_has_icon_glyph(txt, cps[i]);
          const char *glyph = use_fluent ? fluent[i] : fallback[i];
@@ -480,7 +528,7 @@
          size_t gl = strlen(glyph);
          if (et + gl > 16u) continue;
          memcpy(cf->text + cf->tlen + et, glyph, gl);
-@@ -5223,6 +5405,13 @@ static void win_stamp_caption_buttons(
+@@ -5223,6 +5453,13 @@ static void win_stamp_caption_buttons(
              tr.rgba[0] = 255u; tr.rgba[1] = 255u; tr.rgba[2] = 255u;
              tr.rgba[3] = pressed ? 196u : ((active || hovered) ? 255u : 110u);
          }
@@ -494,7 +542,7 @@
          cf->runs[cf->rn + er++] = tr;
          et += gl;
      }
-@@ -5527,6 +5716,15 @@ uint64_t blood_ui_present_frame(
+@@ -5527,6 +5764,15 @@ uint64_t blood_ui_present_frame(
                  (void)DwmFlush();
              }
              (void)DwmFlush();

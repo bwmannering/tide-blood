@@ -598,7 +598,7 @@ priv fn dab(mut v: ui.View<Msg>, n: u64, c: u32) { v.rect("c$n", ui.Box { w: .Fi
 priv fn icon_choices(s: App, k: Kit, inner: f32, mut v: ui.View<Msg>) {
     let u = k.u
     let t = k.t
-    v.text_box("icons-u", "Pick one for the taskbar and your shortcuts. My theme changes with the colors above. The taskbar can take a few seconds.", .Fill, .Hug, k.faint)
+    v.text_box("icons-u", "Pick one for the taskbar and your shortcuts. My theme changes with the colors above.", .Fill, .Hug, k.faint)
     v.spacer("i1", .Fill, .Fixed(10.0))
     let count = THEMES.len + 1
     // All of a kind on one line where they fit.

@@ -98,6 +98,7 @@ priv fn run(dir: str, mode: str, note: str, file: str, here: str, fonts: str) ->
     let t1 = std.perf.now_ns()
     if look && std.sys.Env.var("TIDE_WIDE") is .Some(x) { s.w = (std.num.parse_u64(x) catch { _ => 1180 }).to_f32() }
     if look && std.sys.Env.var("TIDE_HIGH") is .Some(x) { s.h = (std.num.parse_u64(x) catch { _ => 800 }).to_f32() }
+    if !bench { Windows.own_icon() }
     let sh = ui.Window.open(s.w, s.h, "Tide (Blood)", ui.tokens.Theme.Dark, if bench && !look { ui.SurfaceMode.Headless } else { ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 360.0, min_h_pt: 420.0 } })
     if !sh.is_open() { return 2 }
     defer sh.close()
