@@ -594,6 +594,55 @@ priv fn named(u: f32, own: Theme, face: u8) -> ui.Style { ui.Style { font: set_i
 
 priv fn dab(mut v: ui.View<Msg>, n: u64, c: u32) { v.rect("c$n", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: v.style(ui.Style { bg: some(c), radius: 10.0 }) }) }
 
+/// Every icon one can pick, as it will look: with its box, and below that without.
+priv fn icon_choices(s: App, k: Kit, inner: f32, mut v: ui.View<Msg>) {
+    let u = k.u
+    let t = k.t
+    v.text_box("icons-u", "Pick one for the taskbar and your shortcuts. My theme changes with the colors above. The taskbar can take a few seconds.", .Fill, .Hug, k.faint)
+    v.spacer("i1", .Fill, .Fixed(10.0))
+    let count = THEMES.len + 1
+    // All of a kind on one line where they fit.
+    let (n, wide) = columns(inner, 90.0 * u, 6.0)
+    v.col("icons", ui.Box { gap: 6.0 }) { mut v =>
+        for kind in 0..2u64 {
+            let j: u64 = 0
+            while j < count {
+                v.row_at("r", kind * count + j, ui.Box { gap: 6.0 }) { mut v =>
+                    for _ in 0..n {
+                        if j >= count { break }
+                        one_icon(s, k, kind * count + j, wide, j, kind == 1, mut v)
+                        j += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One of them: the first goes by the theme in use, and then there is one for each theme.
+priv fn one_icon(s: App, k: Kit, i: u64, wide: f32, j: u64, plain: bool, mut v: ui.View<Msg>) {
+    let u = k.u
+    let t = k.t
+    let of = if j == 0 { "match" } else { THEMES[j - 1].clone() }
+    let on = s.look.icon == of && s.look.plain == plain
+    let shown = if j == 0 { s.look.theme.clone() } else { of.clone() }
+    let which: u64 = if plain { THEMES.len } else { 0 }
+    for m in 0..THEMES.len { if THEMES[m] == shown { which += m } }
+    let look = if on { ui.Style { bg: some(t.dim), radius: 10.0, border: some(t.lit), border_w: 2.0 } } else { ui.Style { hover_bg: some(t.dim), radius: 10.0 } }
+    v.stack_ix(i, ui.Box { w: .Fixed(wide), style: v.style(look) }) { mut v =>
+        v.on_click(.Icon(of.clone(), plain))
+        v.col("in", ui.Box { pad: ui.Insets.xy(4.0, 11.0), align: .Center, gap: 6.0 * u }) { mut v =>
+            let side = 48.0 * u
+            v.stack("i", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+                if which < s.badges.len() { v.image("p", ui.Size { w: side, h: side }, s.badges[which]) }
+                // A thin edge, or a box would not show on its own theme.
+                if !plain { v.row("e", ui.Box { pad: ui.Insets.xy(side * 0.039, side * 0.039), w: .Fixed(side), h: .Fixed(side) }) { mut v => v.rect("l", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { border: some(mix(t.dim, t.faint, 0.4)), border_w: 1.0, radius: side * 0.219 }) }) } }
+            }
+            v.text("l", if j == 0 { "My theme" } else { of }, v.style(ui.Style { font: set_in(14.0 * u, BODY, 0.0), color: some(if on { t.ink } else { t.soft }) }))
+        }
+    }
+}
+
 fn settings(s: App, k: Kit, inner: f32, mut v: ui.View<Msg>) {
     let u = k.u
     let t = k.t
@@ -640,7 +689,7 @@ fn settings(s: App, k: Kit, inner: f32, mut v: ui.View<Msg>) {
         v.row("accents", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 12.0, bottom: 0.0 } }) { mut v => choice(mut v, k, "pick", at, names.view_of(), colors.view_of(), { i => Msg.Accent(names[i].clone()) }) }
     }
     part(s, k, "h-icon", "App icon", mut v)
-    choice(mut v, k, "icons", if s.look.plain { 1 } else { 0 }, ["Match my theme", "Minimal"], [], { i => Msg.Plain(i == 1) })
+    icon_choices(s, k, inner, mut v)
     part(s, k, "h-face", "Font", mut v)
     let (m, each) = columns(inner, 230.0 * u, 10.0)
     v.col("faces", ui.Box { gap: 10.0 }) { mut v =>

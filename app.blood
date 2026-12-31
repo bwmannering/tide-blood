@@ -193,6 +193,8 @@ pub struct App {
     sea: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
     glow: ui.ImageId = ui.ImageId.none()
     wet: str = ""
+    /// Pictures of the icons one can pick, and whether they are made yet: each theme's with its box, then each without.
+    badges: Vec<ui.ImageId> = []
     rise: f32 = 1.0
     /// How far the page and the one beside it have faded in.
     fade: [f32; 2] = [1.0, 1.0]
@@ -260,7 +262,7 @@ pub enum Msg {
     Size(u64)
     Skip
     Asks(bool)
-    Plain(bool)
+    Icon(str, bool)
     /// Starts writing with the question of the day.
     Answer
     Seek
@@ -550,7 +552,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .NewNote(folder) => { s.menu = .None; s.find.set(""); s.new_note(folder); cmds.focus(page_id()) }
         .NewTab => { s.find.set(""); s.new_note(""); cmds.focus(page_id()) }
-        .Plain(on) => { s.look.plain = on; s.jobs.push(.Look) }
+        .Icon(of, plain) => { s.look.icon = of; s.look.plain = plain; s.jobs.push(.Look) }
         .Asks(on) => { s.look.asks = on; s.jobs.push(.Look) }
         .Answer => {
             s.page.move_to(0, false)

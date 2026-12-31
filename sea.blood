@@ -55,6 +55,14 @@ pub fn App.paint_sea(mut s: App, mut sh: ui.Window) needs { ui.WindowHost } {
     s.glow = sh.replace_image(s.glow, glow(t).view_of(), GLOW, GLOW)
 }
 
+/// Makes the pictures of the icons one can pick, the first time Settings opens.
+pub fn App.paint_badges(mut s: App, mut sh: ui.Window) needs { ui.WindowHost, Windows, std.sys.Env } {
+    let dusk = light_taskbar()
+    for plain in [false, true] {
+        for t in THEMES { s.badges.push(sh.replace_image(ui.ImageId.none(), badge_picture(96, dress_of(t, plain && dusk), !plain).view_of(), 96, 96)) }
+    }
+}
+
 const GLOW: u64 = 512
 
 /// The light behind the map, with a grain too fine to see so the slow change of color shows no steps.

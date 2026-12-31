@@ -1,6 +1,6 @@
 --- a/pkg/ui/routing/ephemera.blood
 +++ b/pkg/ui/routing/ephemera.blood
-@@ -601,8 +601,24 @@
+@@ -601,8 +601,24 @@ pub fn Ephemera.set_list_scroll(mut e: ui.engine.Ephemera, id: ui.Id, y: f32, t_
  @budget(max_heap_allocs: 0)
  pub fn Ephemera.scroll_by(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, t_ns: u64) -> bool {
      if !std.f32.is_finite(dy) { return false }
@@ -29,7 +29,7 @@
  /// A trackpad pan by `dy` over a view `view` tall: past either end of `0..most` the content
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -568,7 +568,8 @@
+@@ -568,7 +568,8 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                  let is_list = decl.kind[p_ix] is ui.engine.Kind.List { at: _ }
                  let p_scroll_y: f32 = 0.0
                  if is_scroll || is_list {
@@ -41,7 +41,7 @@
                  }
 --- a/pkg/ui/slab/field.blood
 +++ b/pkg/ui/slab/field.blood
-@@ -298,8 +298,11 @@
+@@ -298,8 +298,11 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
              .Some((scroll_id, offset)) => if scroll_id == f.id { offset } else { 0.0 }
              .None => 0.0
          }
@@ -55,7 +55,7 @@
          if pre_info is .Some((plen, p_cs, p_ce)) {
              let base = text_at.to_u64()
              let avail = field_span_avail(bytes, text_at, value_len)
-@@ -358,11 +361,11 @@
+@@ -358,11 +361,11 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
                  })
              }
              let raw_cx = ox + (caret_x_raw - scroll)
@@ -69,7 +69,7 @@
                      caret_ink: true
                  })
              }
-@@ -401,10 +404,10 @@
+@@ -401,10 +404,10 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
              }
          }
          let raw_cx = ox + field_x_at(bytes, text_at, value_len, stops, f.first_stop, f.stop_count, head, line_w, scroll)
@@ -84,7 +84,7 @@
          let u16_lo = ui.edit_utf16(bytes, text_at.to_u64(), sel_lo.to_u64(), sel_lo.to_u64())
 --- a/pkg/ui/win/d3d12_win.c
 +++ b/pkg/ui/win/d3d12_win.c
-@@ -47,7 +47,7 @@
+@@ -47,7 +47,7 @@ static const GUID UI_IID_IDXGIFactory6 = {
  
  #define RING_COUNT            3u
  #define SWAPCHAIN_BUFFERS     3u
@@ -93,7 +93,7 @@
  #define FRAME_LATENCY_WAIT_MS  100u
  #define FENCE_WAIT_TIMEOUT_MS  5000u
  #define MAX_QUADS          4096u
-@@ -549,7 +549,9 @@
+@@ -549,7 +549,9 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
      }
  
      s->is_warp = false;
@@ -104,7 +104,7 @@
          // Select minimum-power adapter and inspect GetDesc1 BEFORE D3D12CreateDevice so Optimus
          // dGPUs are never woken by enumeration or device creation.
          for (UINT idx = 0u;; idx++) {
-@@ -567,6 +569,11 @@
+@@ -567,6 +569,11 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
              // leaks 6 Event handles per resize), falling through to EnumWarpAdapter.
              bool is_basic_render = (desc.VendorId == 0x1414u && desc.DeviceId == 0x008cu);
              bool skip = FAILED(hd) || ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) || is_basic_render;
@@ -116,7 +116,7 @@
              if (!skip) {
                  hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&s->device);
                  if (SUCCEEDED(hr) && s->device) {
-@@ -3892,6 +3899,8 @@
+@@ -3892,6 +3899,8 @@ uint64_t ui_gpu_render(
      uint32_t ct_contrast = 1400u;
      int ct_env = -1;
      ct_read_cfg(&ct_os_en, &ct_bgr, &ct_contrast, &ct_env);
@@ -127,7 +127,16 @@
                           || (g->override_psos[UI_PSO_GLYPH_CT] != NULL);
 --- a/pkg/ui/win/shell_win.c
 +++ b/pkg/ui/win/shell_win.c
-@@ -501,6 +501,12 @@
+@@ -25,6 +25,8 @@
+ #endif
+ #include <windows.h>
+ #include <objbase.h>
++#include <shlobj.h>
++#include <wchar.h>
+ #include <dwmapi.h>
+ #include <imm.h>
+ #include <math.h>
+@@ -501,6 +503,12 @@ typedef struct WinRectF {
      float h;
  } WinRectF;
  
@@ -140,7 +149,7 @@
  // Retained last onscreen caller frame for unified_toolbar windows with host-drawn caption buttons.
  // Allows instant redraw on caption hover/press/activation changes even when the app loop is idle,
  // while also serving as the reusable append buffer so caller arrays are never mutated.
-@@ -557,6 +563,7 @@
+@@ -557,6 +565,7 @@ typedef struct WinShell {
      bool              has_presented;
      bool              cloaked;
      bool              cloak_disabled_transitions;
@@ -148,7 +157,7 @@
      uint32_t          reveal_fail_count;
      bool              pending_activate;
      bool              suppress_dpi_suggested;
-@@ -590,6 +597,7 @@
+@@ -590,6 +599,7 @@ typedef struct WinShell {
      uint32_t          titlebar_flags;
      WinRectF         *titlebar_rects;
      uint32_t          titlebar_rect_count;
@@ -156,7 +165,7 @@
      HICON             icon_small;
      HICON             icon_big;
      bool              has_custom_icon;
-@@ -715,6 +723,29 @@
+@@ -715,6 +725,29 @@ static _Thread_local bool          tl_win_in_live_cb = false;
  static _Thread_local UiLiveEventFn tl_win_live_fn = NULL;
  static _Thread_local uint64_t      tl_win_live_ctx = 0uLL;
  
@@ -186,7 +195,7 @@
  // -----------------------------------------------------------------------------
  // Inbox, wake & geometry helpers
  // -----------------------------------------------------------------------------
-@@ -1320,6 +1351,14 @@
+@@ -1320,6 +1353,14 @@ static void win_adjust_window_rect(const WinShell *s, RECT *rc, DWORD style, DWO
      (void)AdjustWindowRectExForDpi(rc, style, FALSE, ex_style, dpi);
  }
  
@@ -201,7 +210,7 @@
  static inline bool win_is_caption_button(WPARAM ht) {
      return ht == HTMINBUTTON || ht == HTMAXBUTTON || ht == HTCLOSE;
  }
-@@ -1356,10 +1395,11 @@
+@@ -1356,10 +1397,11 @@ static LRESULT win_unified_nchittest(const WinShell *s, HWND hwnd, LPARAM lp) {
      float ly = (float)pt.y / es;
      float ww = (float)cw / es;
  
@@ -217,7 +226,7 @@
      }
  
      if (ly < s->titlebar_h_pt) {
-@@ -1882,9 +1922,9 @@
+@@ -1882,9 +1924,9 @@ double ui_win_wheel_delta_pt(int32_t delta, uint32_t scroll_units, uint32_t page
          uint32_t p = page_pt < 24u ? 24u : (page_pt > 16384u ? 16384u : page_pt);
          step_pt = (double)p;
      } else {
@@ -229,7 +238,7 @@
      }
      return ((double)delta / (double)WHEEL_DELTA) * step_pt;
  }
-@@ -1978,7 +2018,7 @@
+@@ -1978,7 +2020,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              return 0;
  
          case WM_SHOWWINDOW:
@@ -238,7 +247,7 @@
                  bool now_hidden = (wp == FALSE);
                  if (now_hidden != s->hidden) {
                      s->hidden = now_hidden;
-@@ -2054,6 +2094,22 @@
+@@ -2054,6 +2096,22 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              if (!s->uses_dcomp) return 1;
              return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
  
@@ -261,7 +270,7 @@
          case WM_NCHITTEST:
              if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) {
                  return HTTRANSPARENT;
-@@ -2323,6 +2379,9 @@
+@@ -2323,6 +2381,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                  };
                  dispatch_live_resize(s, ev);
              }
@@ -271,7 +280,7 @@
              return 0;
          }
  
-@@ -3417,7 +3476,7 @@
+@@ -3417,7 +3478,7 @@ UiWinSpaceAction ui_win_classify_space_key(uint32_t mods, bool altgr, bool kbd_o
      return UI_WIN_SPACE_PASS;
  }
  
@@ -280,7 +289,7 @@
      MSG msg;
      while (PeekMessageW(&msg, NULL, 0u, 0u, PM_REMOVE)) {
          if (msg.message == WM_QUIT) {
-@@ -3462,6 +3521,32 @@
+@@ -3462,6 +3523,32 @@ static void pump_win_messages(void) {
      }
  }
  
@@ -313,7 +322,7 @@
  // -----------------------------------------------------------------------------
  // Windows internal helper exports (declared in ui_win.h)
  // -----------------------------------------------------------------------------
-@@ -3530,6 +3615,23 @@
+@@ -3530,6 +3617,78 @@ uint32_t blood_win_set_window_opacity(void *hwnd, float alpha) {
      return 1u;
  }
  
@@ -334,10 +343,65 @@
 +    return 1u;
 +}
 +
++// Gives an icon file to every shortcut that opens this program: in the Start menu, on the desktop and pinned to the taskbar.
++// Windows shows the one of the shortcut on the taskbar, not the window's. Returns how many changed.
++uint32_t blood_win_set_shortcut_icon(const uint16_t *icon) {
++    static const GUID shell_link = { 0x00021401, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
++    static const GUID as_link = { 0x000214F9, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
++    static const GUID as_file = { 0x0000010B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
++    static const int folders[3] = { CSIDL_PROGRAMS, CSIDL_DESKTOPDIRECTORY, CSIDL_APPDATA };
++    wchar_t me[1024], at[1024], was[1024];
++    DWORD len = GetModuleFileNameW(NULL, me, 1024u);
++    if (!icon || len == 0u || len >= 1024u) return 0u;
++    uint32_t changed = 0u;
++    for (int i = 0; i < 3; i++) {
++        wchar_t dir[MAX_PATH], find[1024];
++        if (SHGetFolderPathW(NULL, folders[i], NULL, 0u, dir) != S_OK) continue;
++        const wchar_t *more = i == 2 ? L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar" : L"";
++        if (swprintf(find, 1024, L"%ls%ls\\*.lnk", dir, more) < 0) continue;
++        WIN32_FIND_DATAW hit;
++        HANDLE all = FindFirstFileW(find, &hit);
++        if (all == INVALID_HANDLE_VALUE) continue;
++        do {
++            IShellLinkW *link = NULL;
++            IPersistFile *file = NULL;
++            int which = 0;
++            if (swprintf(at, 1024, L"%ls%ls\\%ls", dir, more, hit.cFileName) < 0) continue;
++            if (CoCreateInstance(&shell_link, NULL, CLSCTX_INPROC_SERVER, &as_link, (void **)&link) != S_OK) continue;
++            if (link->lpVtbl->QueryInterface(link, &as_file, (void **)&file) == S_OK) {
++                if (file->lpVtbl->Load(file, at, STGM_READWRITE) == S_OK
++                    && link->lpVtbl->GetPath(link, was, 1024, NULL, 0u) == S_OK && lstrcmpiW(was, me) == 0
++                    && link->lpVtbl->GetIconLocation(link, was, 1024, &which) == S_OK && lstrcmpiW(was, (const wchar_t *)icon) != 0
++                    && link->lpVtbl->SetIconLocation(link, (const wchar_t *)icon, 0) == S_OK && file->lpVtbl->Save(file, at, TRUE) == S_OK) {
++                    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, at, NULL);
++                    changed++;
++                }
++                (void)file->lpVtbl->Release(file);
++            }
++            (void)link->lpVtbl->Release(link);
++        } while (FindNextFileW(all, &hit));
++        (void)FindClose(all);
++    }
++    return changed;
++}
++
++// Takes a window off the taskbar or puts it back, as an open window's place there keeps the icon it came with.
++uint32_t blood_win_show_on_taskbar(void *hwnd, uint32_t on) {
++    static const GUID taskbar = { 0x56FDF344, 0xFD6D, 0x11D0, { 0x95, 0x8A, 0, 0x60, 0x97, 0xC9, 0xA0, 0x90 } };
++    static const GUID as_list = { 0x56FDF342, 0xFD6D, 0x11D0, { 0x95, 0x8A, 0, 0x60, 0x97, 0xC9, 0xA0, 0x90 } };
++    ITaskbarList *bar = NULL;
++    if (!hwnd || CoCreateInstance(&taskbar, NULL, CLSCTX_INPROC_SERVER, &as_list, (void **)&bar) != S_OK) return 0u;
++    HRESULT hr = bar->lpVtbl->HrInit(bar);
++    if (hr == S_OK) hr = on ? bar->lpVtbl->AddTab(bar, (HWND)hwnd) : bar->lpVtbl->DeleteTab(bar, (HWND)hwnd);
++    if (hr == S_OK && on && GetForegroundWindow() == (HWND)hwnd) (void)bar->lpVtbl->ActivateTab(bar, (HWND)hwnd);
++    (void)bar->lpVtbl->Release(bar);
++    return hr == S_OK ? 1u : 0u;
++}
++
  uint32_t blood_win_set_titlebar(
      void *hwnd, float height_pt, uint32_t flags,
      const float *client_rects_xywh, uint32_t rect_count
-@@ -4301,7 +4403,9 @@
+@@ -4301,7 +4460,9 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
      }
  
      if (ui_shell_core_is_closing(&s->core)) return 0uLL;
@@ -348,7 +412,7 @@
      if (ui_shell_core_is_closing(&s->core)) return 0uLL;
  
      uint64_t now = mono_ns();
-@@ -4425,7 +4529,7 @@
+@@ -4425,7 +4586,7 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
                  ui_host_table_end_borrow(&g_shells, sib_ids[k]);
              }
          }
@@ -357,7 +421,7 @@
          if (ui_shell_core_is_closing(&s->core)) return 0uLL;
      }
  
-@@ -4448,6 +4552,8 @@
+@@ -4448,6 +4609,8 @@ uint64_t blood_ui_poll_live(
      UiLiveEventFn on_live, uint64_t ctx
  ) {
      if (!ev_buf || ev_cap == 0uLL || tl_win_in_live_cb) return 0uLL;
@@ -366,7 +430,7 @@
      bool entered = on_live && win_live_enter(host);
  
      UiLiveEventFn prev_fn = tl_win_live_fn;
-@@ -5158,19 +5264,30 @@
+@@ -5158,19 +5321,30 @@ static void win_stamp_caption_buttons(
      const uint32_t no_clip = UI_NO_CLIP;
  
      for (uint32_t i = 0u; i < 3u; i++) {
@@ -401,7 +465,7 @@
                  // Windows 11 close hover #C42B1C (90% alpha when pressed), linear premultiplied.
                  float a = pressed ? 0.90f : 1.0f;
                  q.fill = ui_f16x4(
-@@ -5194,6 +5311,12 @@
+@@ -5194,6 +5368,12 @@ static void win_stamp_caption_buttons(
  
          bool use_fluent = has_icon_face && ui_text_has_icon_glyph(txt, cps[i]);
          const char *glyph = use_fluent ? fluent[i] : fallback[i];
@@ -414,7 +478,7 @@
          size_t gl = strlen(glyph);
          if (et + gl > 16u) continue;
          memcpy(cf->text + cf->tlen + et, glyph, gl);
-@@ -5223,6 +5346,13 @@
+@@ -5223,6 +5403,13 @@ static void win_stamp_caption_buttons(
              tr.rgba[0] = 255u; tr.rgba[1] = 255u; tr.rgba[2] = 255u;
              tr.rgba[3] = pressed ? 196u : ((active || hovered) ? 255u : 110u);
          }
@@ -428,7 +492,7 @@
          cf->runs[cf->rn + er++] = tr;
          et += gl;
      }
-@@ -5527,6 +5657,15 @@
+@@ -5527,6 +5714,15 @@ uint64_t blood_ui_present_frame(
                  (void)DwmFlush();
              }
              (void)DwmFlush();
@@ -446,7 +510,7 @@
                  s->pending_activate = false;
 --- a/pkg/ui/win/text_win.c
 +++ b/pkg/ui/win/text_win.c
-@@ -67,7 +67,8 @@
+@@ -67,7 +67,8 @@ typedef enum UiOpszBucket {
      UI_OPSZ_SMALL   = 0u, // < 12.0 pt    -> opsz = 8.0
      UI_OPSZ_TEXT    = 1u, // 12..<20.0 pt -> opsz = 10.5 (slot->face)
      UI_OPSZ_DISPLAY = 2u, // >= 20.0 pt   -> opsz = 36.0
@@ -456,7 +520,7 @@
  } UiOpszBucket;
  
  typedef struct FaceSlot {
-@@ -81,6 +82,9 @@
+@@ -81,6 +82,9 @@ typedef struct FaceSlot {
      uint16_t               face_id;
      bool                   opsz_tried[UI_OPSZ_COUNT];
      bool                   has_opsz;    // True on default Segoe UI Variable sans slots
@@ -466,7 +530,7 @@
      bool                   axis_weight; // True when face uses a variable wght axis override
      bool                   set;
  } FaceSlot;
-@@ -643,6 +647,10 @@
+@@ -643,6 +647,10 @@ static IDWriteFontFace *apply_variable_weight(
  }
  
  static uint32_t slot_opsz_bucket(const FaceSlot *slot, float size_pt) {
@@ -477,7 +541,7 @@
      if (!slot || !slot->has_opsz || !isfinite(size_pt)) return UI_OPSZ_TEXT;
      if (size_pt < 12.0f) return UI_OPSZ_SMALL;
      if (size_pt < 20.0f) return UI_OPSZ_TEXT;
-@@ -651,10 +659,10 @@
+@@ -651,10 +659,10 @@ static uint32_t slot_opsz_bucket(const FaceSlot *slot, float size_pt) {
  
  static IDWriteFontFace *slot_face_for_bucket(FaceSlot *slot, uint32_t bucket) {
      if (!slot || !slot->face) return NULL;
@@ -490,7 +554,7 @@
          slot->opsz_face[bucket] = create_variable_axis_face(
              slot->face, DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, target, 0.05f
          );
-@@ -917,6 +925,12 @@
+@@ -917,6 +925,12 @@ static bool resolve_font_file(UiText *t, const WCHAR *wpath, DWRITE_FONT_WEIGHT
      out->style = fstyle;
      out->collection = col; // Takes ownership of col1 ref.
      out->face = face;
@@ -503,7 +567,7 @@
      face->lpVtbl->GetMetrics(face, &out->metrics);
      out->face_id = intern_face(t, face, NULL);
      out->set = true;
-@@ -1114,6 +1128,8 @@
+@@ -1114,6 +1128,8 @@ uint32_t ui_text_face_style(const UiText *t, uint32_t face) {
  bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
      if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS || !spec || spec_len == 0u || spec_len >= PATH_CAP) return false;
      if (memchr(spec, 0, (size_t)spec_len) != NULL) return false;
@@ -512,7 +576,7 @@
      WCHAR wspec[PATH_CAP];
      uint32_t wlen = 0u;
      if (!utf8_to_utf16_buf(spec, spec_len, wspec, PATH_CAP, &wlen) || wlen == 0u) return false;
-@@ -1135,6 +1151,7 @@
+@@ -1135,6 +1151,7 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
      if (t->slots[face].set) drop_slot(&t->slots[face]);
      t->slot_rev[face]++;
      t->atlas_full = true;
@@ -520,7 +584,7 @@
      if (ok) t->slots[face] = found;
      return ok;
  }
-@@ -1547,6 +1564,13 @@
+@@ -1547,6 +1564,13 @@ static uint32_t shape_utf16(
                      uint32_t max_g = (rlen * 3u) / 2u + 16u;
                      if (max_g > SHAPE_CALL_GLYPH_MAX) max_g = SHAPE_CALL_GLYPH_MAX;
  
@@ -534,7 +598,7 @@
                      UINT32 actual = 0u;
                      HRESULT hrg = E_OUTOFMEMORY;
                      for (;;) {
-@@ -1559,7 +1583,7 @@
+@@ -1559,7 +1583,7 @@ static uint32_t shape_utf16(
                          actual = 0u;
                          hrg = t->analyzer->lpVtbl->GetGlyphs(
                              t->analyzer, wstr + rstart, rlen, run_face, FALSE, FALSE,
@@ -543,7 +607,7 @@
                              max_g, t->sh_cmap, t->sh_tprops, t->sh_gids, t->sh_gprops, &actual
                          );
                          if (hrg == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) && max_g < SHAPE_CALL_GLYPH_MAX) {
-@@ -1575,11 +1599,13 @@
+@@ -1575,11 +1599,13 @@ static uint32_t shape_utf16(
                      HRESULT hrp = t->analyzer->lpVtbl->GetGlyphPlacements(
                          t->analyzer, wstr + rstart, t->sh_cmap, t->sh_tprops, rlen,
                          t->sh_gids, t->sh_gprops, actual, run_face, run_em_quant,
@@ -560,7 +624,7 @@
                          ng = SHAPE_MAX - out_n;
 --- a/pkg/ui/window/core.blood
 +++ b/pkg/ui/window/core.blood
-@@ -197,6 +197,8 @@
+@@ -197,6 +197,8 @@ pub struct ShellCore {
      priv has_auto_loose: bool = false
      /// True while `sync_moving_run_loose` has stamped `1.0` into `fb.runs` awaiting `restore_auto_loose`.
      priv loose_applied: bool = false
@@ -571,7 +635,7 @@
      priv image_invalid_seq: Vec<u64> = []
 --- a/pkg/ui/window/shell.blood
 +++ b/pkg/ui/window/shell.blood
-@@ -198,6 +198,10 @@
+@@ -198,6 +198,10 @@ pub fn Window.set_theme(mut sh: ui.Window, theme: ui.tokens.Theme) -> bool needs
      ui.WindowHost.set_theme(h, ui.engine.shell_flag(theme is ui.tokens.Theme.Light)) == 1u64
  }
  
@@ -582,7 +646,7 @@
  /// Sets the window stacking level (`WindowLevel`); false when closed or rejected.
  @budget(max_heap_allocs: 0)
  pub fn Window.set_window_level(mut sh: ui.Window, level: ui.WindowLevel) -> bool needs { ui.WindowHost } {
-@@ -1230,7 +1234,7 @@
+@@ -1230,7 +1234,7 @@ priv fn flush_with_flags(mut sh: ui.Window, text_bytes: [u8], kind: ui.engine.Fr
      let onscreen = (req_flags & ui.PRESENT_OFFSCREEN) == 0u64
      if onscreen {
          flush_overlay_hits(mut sh)

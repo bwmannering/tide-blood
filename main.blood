@@ -105,7 +105,7 @@ priv fn run(dir: str, mode: str, note: str, file: str, here: str, fonts: str) ->
     s.dress(mut sh, fonts)
     let t_font = std.perf.now_ns()
     s.paint_sea(mut sh)
-    if look && (std.sys.Env.var("TIDE_LOOK") ?? "") == "settings" { while s.sample(mut sh, fonts) {} }
+    if look && (std.sys.Env.var("TIDE_LOOK") ?? "") == "settings" { while s.sample(mut sh, fonts) {}; s.paint_badges(mut sh) }
     let w = ui.Scene.open<Msg>(1024, s.w, s.h)
     let text = ui.OutlineText {}
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(1, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
@@ -226,8 +226,9 @@ priv fn window(mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, mut ev: buf<
         if s.reface { s.dress(mut sh, fonts); s.paint_sea(mut sh); w.invalidate() }
         // Each typeface takes a moment to read, so that is done one at a time while nothing else goes on, and Settings opens at once.
         if first.kind != 0 || moving { heard = s.now }
+        if s.badges.len() == 0 && s.view is .Settings { s.paint_badges(mut sh); w.invalidate() }
         if !s.sampled && s.view is .Settings { while s.sample(mut sh, fonts) {}; w.invalidate() } else if !s.sampled && s.now > heard + 700000000 { let _ = s.sample(mut sh, fonts); heard = s.now - 600000000 }
-        worn.wear(sh.host_handle(), s.look)
+        worn.wear(sh.host_handle(), s.look, s.now)
         let look = "${s.look.theme} ${s.look.accent} ${s.calm}"
         if look != buttons {
             // Minimize, maximize and close, drawn like the other small buttons. While focusing they show when pointed at.

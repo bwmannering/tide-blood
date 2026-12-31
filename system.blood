@@ -61,6 +61,10 @@ pub extern service Windows {
     fn drop_icon(it: Option<Handle>) -> i32 = "DestroyIcon"
     @target(os: "windows")
     fn send(hwnd: Option<Handle>, what: u32, which: u64, it: Option<Handle>) -> i64 = "SendMessageW"
+    @target(os: "windows")
+    fn on_shortcuts(@ptr icon: [u16]) -> u32 = "blood_win_set_shortcut_icon"
+    @target(os: "windows")
+    fn on_taskbar(hwnd: Option<Handle>, on: u32) -> u32 = "blood_win_show_on_taskbar"
 }
 
 /// Photos from outside, so tests can do without Windows.
@@ -274,7 +278,7 @@ pub fn is_offered(command: str) -> bool needs { Windows, std.sys.Env } {
 }
 
 /// Whether the taskbar is light, which Windows keeps apart from how programs look.
-priv fn light_taskbar() -> bool needs { Windows, std.sys.Env } {
+pub fn light_taskbar() -> bool needs { Windows, std.sys.Env } {
     let room: buf<u16> = std.buf.filled<u16>(2, 0)
     let long: buf<u32> = std.buf.filled<u32>(1, 4)
     // 16 asks for a number.
@@ -282,17 +286,23 @@ priv fn light_taskbar() -> bool needs { Windows, std.sys.Env } {
     done == 0 && room.get(0) != 0
 }
 
-/// The icon a window wears, and what it was made for.
-pub struct Worn { for_: str = "", icons: Vec<Handle> = [] }
+/// The icon a window wears and what it was made for. Shortcuts and the taskbar follow in steps, each when `next` comes.
+pub struct Worn { for_: str = "", icons: Vec<Handle> = [], step: u8 = 0, next: u64 = 0 }
 
 /// Puts the icon in the colors of the theme on the window and the taskbar, if it is not there yet.
-pub fn Worn.wear(mut w: Worn, host: u64, look: Look) needs { Windows, std.sys.Env } {
+pub fn Worn.wear(mut w: Worn, host: u64, look: Look, now_ns: u64) needs { Windows, std.sys.Env, std.sys.Fs, std.os.Libc } {
     let hwnd = Windows.handle_of(host)
     let dots = Windows.dots(hwnd)
-    let now = "${look.theme} ${look.plain} $dots"
-    if now == w.for_ || dots == 0 { return }
+    let theme = look.icon_theme()
+    let now = "$theme ${look.plain} $dots"
+    if now == w.for_ || dots == 0 {
+        if w.step > 0 && now_ns >= w.next { w.outside(hwnd, theme, look.plain, now_ns) }
+        return
+    }
     w.for_ = now
-    let dress = dress_of(look.theme, look.plain && light_taskbar())
+    w.step = 1
+    w.next = now_ns + 400000000
+    let dress = dress_of(theme, look.plain && light_taskbar())
     let old = std.mem.take(mut w.icons)
     // Windows makes the smaller sizes itself, sharpest from twice as big. 0x80 puts an icon on a window: 0 the small one, 1 the big one.
     for which in 0..2u64 {
@@ -302,6 +312,37 @@ pub fn Worn.wear(mut w: Worn, host: u64, look: Look) needs { Windows, std.sys.En
         if icon is .Some(it) { let _ = Windows.send(hwnd, 0x80, which, icon); w.icons.push(it) }
     }
     for it in old { let _ = Windows.drop_icon(.Some(it)) }
+}
+
+/// The icon outside the window: the taskbar takes it from the shortcut that opens this program, whether it is open or not.
+priv fn Worn.outside(mut w: Worn, hwnd: Option<Handle>, theme: str, plain: bool, now_ns: u64) needs { Windows, std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if w.step == 1 {
+        w.step = 0
+        let file = icon_file(theme, plain, plain && light_taskbar())
+        if file.len() > 0 && Windows.on_shortcuts(std.sys.utf8_to_utf16_nul(file.replace("/", "\\")).view_of()) > 0 {
+            // Windows takes up to three seconds to notice. Pinned ones change by themselves then, the place of an open window does not.
+            w.step = 2
+            w.next = now_ns + 3500000000
+        }
+    } else if w.step == 2 {
+        let _ = Windows.on_taskbar(hwnd, 0)
+        w.step = 3
+        w.next = now_ns + 120000000
+    } else {
+        let _ = Windows.on_taskbar(hwnd, 1)
+        w.step = 0
+    }
+}
+
+/// The file an icon is in, beside the program. It is written the first time it is needed, each under a name of its own, as Windows remembers what a file looked like.
+priv fn icon_file(theme: str, plain: bool, dusk: bool) -> str needs { std.sys.Fs, std.os.Libc } {
+    let me = (std.os.self_path() ?? "").replace("\\", "/")
+    let home = std.path.parent(me) ?? ""
+    if home.len() == 0 { return "" }
+    let file = "$home/icons/$theme${if plain { " minimal" } else { "" }}${if dusk { " dark" } else { "" }}.ico"
+    if is_file(file) { return file }
+    try { std.sys.Fs.make_dir_all("$home/icons")?; std.sys.Fs.write(file, badge_file(dress_of(theme, dusk), !plain))? } catch { std.sys.IoError { .. } => { return "" } }
+    file
 }
 
 /// Says something before there is a window to say it in.

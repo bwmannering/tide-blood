@@ -12,7 +12,7 @@ The [README](README.md#install) has how to set it up. `BLOOD_SRC` says where the
     sh build.sh test
     sh build.sh build "dist/Tide (Blood).exe"
 
-It is built among the Blood sources because `tools/ui.patch` changes Blood's `ui` library: which graphics card is used, two frames in flight, a wheel that glides, how fonts are read, sharp moving text, the cursor in text boxes, the window buttons, how the window opens, and drawing while the window is being resized.
+It is built among the Blood sources because `tools/ui.patch` changes Blood's `ui` library: which graphics card is used, two frames in flight, a wheel that glides, how fonts are read, sharp moving text, the cursor in text boxes, the window buttons, the icon on shortcuts, how the window opens, and drawing while the window is being resized.
 
 ## Where things are
 

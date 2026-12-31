@@ -1064,7 +1064,12 @@ test "the icon is a moon over two waves, in the colors of the theme" {
         assert pixel(all, 32, 5).0 == (if boxed { dress[0] } else { dress[1] })
     }
     assert dress_of("Deep", true)[1] != dress_of("Deep", false)[1] && dress_of("Blood Tide", true)[0] == 0x130709
-    assert Look.read(Look { plain: true }.write()).plain && !Look.read("icon = theme").plain
+    let kept = Look.read(Look { plain: true, icon: "Hull" }.write())
+    assert kept.plain && kept.icon == "Hull" && kept.icon_theme() == "Hull"
+    let old = Look.read("theme = Kelp\nicon = theme")
+    assert !old.plain && old.icon_theme() == "Blood Tide" && Look.read("theme = Kelp\nicon = match minimal").icon_theme() == "Kelp"
+    let file = badge_file(dress_of("Deep", false), true)
+    assert file[4] == 8 && file.len() > 256 * 256 * 4 && file[18].to_u64() == 134
 }
 
 /// One dot of a picture that starts at the bottom, and how solid it is.

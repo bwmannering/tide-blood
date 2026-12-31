@@ -5,7 +5,7 @@ Package {
     entry: "tide.main"
     // Only for what Windows alone knows: the top bar, starting another window, and showing a folder.
     ffi: Ffi {
-        symbols: ["blood_win_hwnd_for_host", "blood_win_set_titlebar", "blood_win_set_caption_look", "ShellExecuteW", "GlobalAlloc", "GlobalFree", "GlobalSize", "GlobalLock", "GlobalUnlock", "RtlMoveMemory", "GetOpenFileNameW", "RegisterClipboardFormatW", "OpenClipboard", "CloseClipboard", "GetClipboardData", "DragQueryFileW", "IsIconic", "MessageBoxW", "RegSetKeyValueW", "RegGetValueW", "RegDeleteKeyValueW", "RegDeleteTreeW", "SHChangeNotify", "GetDpiForWindow", "CreateIconFromResourceEx", "DestroyIcon", "SendMessageW"]
+        symbols: ["blood_win_hwnd_for_host", "blood_win_set_titlebar", "blood_win_set_caption_look", "ShellExecuteW", "GlobalAlloc", "GlobalFree", "GlobalSize", "GlobalLock", "GlobalUnlock", "RtlMoveMemory", "GetOpenFileNameW", "RegisterClipboardFormatW", "OpenClipboard", "CloseClipboard", "GetClipboardData", "DragQueryFileW", "IsIconic", "MessageBoxW", "RegSetKeyValueW", "RegGetValueW", "RegDeleteKeyValueW", "RegDeleteTreeW", "SHChangeNotify", "GetDpiForWindow", "CreateIconFromResourceEx", "DestroyIcon", "SendMessageW", "blood_win_set_shortcut_icon", "blood_win_show_on_taskbar"]
         // No black console box behind the window.
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"], libs: ["shell32", "user32", "comdlg32", "advapi32"] }
     }

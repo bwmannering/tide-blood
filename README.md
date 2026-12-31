@@ -43,7 +43,7 @@ Then open `dist/Tide (Blood).exe`. Your notes are kept in `Blood Tide` in your h
 - Tabs, two notes side by side, folders and bookmarks
 - A 2D and 3D map of your notes
 - Earlier versions, a trash folder, and export to Markdown, web page or JSON
-- Six color themes, one of them Blood Tide, five typefaces, and an icon that matches the theme
+- Six color themes, one of them Blood Tide, five typefaces, and app icons to pick from
 
 ![The brain map](docs/map.png)
 

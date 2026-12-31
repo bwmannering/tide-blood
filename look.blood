@@ -65,7 +65,7 @@ pub const FACE_NOTES: [str; 5] = ["Like a good novel", "Like a scientific paper"
 /// Evens out faces that look small beside the others.
 pub fn face_scale(name: str) -> f32 { if name == "STIX" || name == "Grenze" { 1.1 } else if name == "SourceSerif" { 1.04 } else { 1.0 } }
 
-pub struct Look { theme: str = "Deep", face: str = "Literata", size: u64 = 100, vault: str = "", flat: bool = false, accent: str = "", side: u64 = 284, split: u64 = 50, asks: bool = true, plain: bool = false }
+pub struct Look { theme: str = "Deep", face: str = "Literata", size: u64 = 100, vault: str = "", flat: bool = false, accent: str = "", side: u64 = 284, split: u64 = 50, asks: bool = true, plain: bool = false, icon: str = "Blood Tide" }
 
 /// The settings are lines of `name = value`, in a file of their own beside the Rust one's.
 pub fn Look.read(text: str) -> Look {
@@ -80,7 +80,13 @@ pub fn Look.read(text: str) -> Look {
         if name == "sidebar" { l.side = std.num.clamp(number_in(value, 284), 220, 460) }
         if name == "split" { l.split = std.num.clamp(number_in(value, 50), 25, 75) }
         if name == "accent" { l.accent = value.clone() }
-        if name == "icon" { l.plain = value == "minimal" }
+        // "match" follows the theme, and " minimal" is without a box.
+        if name == "icon" {
+            l.plain = value.ends_with("minimal")
+            let of = value.replace("minimal", "").trim()
+            if of == "match" { l.icon = "match" }
+            for t in THEMES { if t == of { l.icon = t.clone() } }
+        }
         if name == "question" { l.asks = value != "off" }
         if name == "map" { l.flat = value == "2d" }
         if name == "vault" { l.vault = value.clone() }
@@ -89,7 +95,10 @@ pub fn Look.read(text: str) -> Look {
     l
 }
 
-pub fn Look.write(l: Look) -> str { "theme = ${l.theme}\nfont = ${l.face}\nsize = ${l.size}\nvault = ${l.vault}\nmap = ${if l.flat { "2d" } else { "3d" }}\naccent = ${l.accent}\nsidebar = ${l.side}\nsplit = ${l.split}\nquestion = ${if l.asks { "on" } else { "off" }}\nicon = ${if l.plain { "minimal" } else { "theme" }}\n" }
+pub fn Look.write(l: Look) -> str { "theme = ${l.theme}\nfont = ${l.face}\nsize = ${l.size}\nvault = ${l.vault}\nmap = ${if l.flat { "2d" } else { "3d" }}\naccent = ${l.accent}\nsidebar = ${l.side}\nsplit = ${l.split}\nquestion = ${if l.asks { "on" } else { "off" }}\nicon = ${l.icon}${if l.plain { " minimal" } else { "" }}\n" }
+
+/// The theme the icon takes its colors from.
+pub fn Look.icon_theme(l: Look) -> str { if l.icon == "match" { l.theme.clone() } else { l.icon.clone() } }
 
 pub fn ink(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 

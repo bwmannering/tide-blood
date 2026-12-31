@@ -6,8 +6,6 @@ const MOON: f32 = 84.0
 /// The top of each wave, as two curves from the left edge to the right one.
 const BEHIND: [f32; 14] = [0.0, 172.0, 40.0, 176.0, 84.0, 170.0, 124.0, 156.0, 164.0, 142.0, 212.0, 134.0, 256.0, 150.0]
 const BEFORE: [f32; 14] = [0.0, 180.0, 44.0, 160.0, 92.0, 160.0, 132.0, 178.0, 172.0, 196.0, 216.0, 196.0, 256.0, 174.0]
-/// Each pixel is looked at in this many places across and down, which makes the edges smooth.
-const FINE: u64 = 8
 
 /// The box behind it, the moon, the wave behind and the wave in front. A pale moon without its box would hardly show on a light taskbar, so there it is darker.
 pub fn dress_of(theme: str, dusk: bool) -> [u32; 4] {
@@ -38,11 +36,13 @@ priv fn bend(p: [f32], k: u64, t: f32) -> f32 {
 }
 
 /// The icon the way Windows keeps one: 40 bytes about it, then blue, green, red and how solid from the bottom up, then an empty mask.
-/// Without its box the moon fills the picture.
+/// Without its box the moon fills the picture. Each pixel is looked at in many places, which makes the edges smooth.
 pub fn badge(size: u64, dress: [u32; 4], boxed: bool) -> Vec<u8> {
+    // Big ones are smooth enough with fewer.
+    let fine: u64 = if size > 64 { 4 } else { 8 }
     let out: Vec<u8> = std.Vec.with_capacity<u8>(40 + size * size * 4 + size * 32)
     for n in [40u64, size, size * 2, 0x200001u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64] { for i in 0..4u64 { out.push(((n >> (i * 8).to_u32()) & 255).to_u8()) } }
-    let wide = size * FINE
+    let wide = size * fine
     let step = 256.0 / wide.to_f32()
     let grow: f32 = if boxed { 1.0 } else { 112.0 / MOON }
     let far: Vec<f32> = []
@@ -55,11 +55,11 @@ pub fn badge(size: u64, dress: [u32; 4], boxed: bool) -> Vec<u8> {
     for row in 0..size {
         for x in 0..size {
             let (r, g, b, hits) = (0u32, 0u32, 0u32, 0u32)
-            for j in 0..FINE {
-                let py = (((size - 1 - row) * FINE + j).to_f32() + 0.5) * step - 128.0
+            for j in 0..fine {
+                let py = (((size - 1 - row) * fine + j).to_f32() + 0.5) * step - 128.0
                 let my = py / grow
-                for i in 0..FINE {
-                    let at = x * FINE + i
+                for i in 0..fine {
+                    let at = x * fine + i
                     let px = (at.to_f32() + 0.5) * step - 128.0
                     let mx = px / grow
                     let c: u32 = 0xffffffff
@@ -78,9 +78,37 @@ pub fn badge(size: u64, dress: [u32; 4], boxed: bool) -> Vec<u8> {
             out.push((b / by).to_u8())
             out.push((g / by).to_u8())
             out.push((r / by).to_u8())
-            out.push((hits * 255 / (FINE * FINE).to_u32()).to_u8())
+            out.push((hits * 255 / (fine * fine).to_u32()).to_u8())
         }
     }
     for _ in 0..(size + 31) / 32 * 4 * size { out.push(0) }
     out
+}
+
+/// The same as a picture to show in the window: red, green, blue and how solid, from the top.
+pub fn badge_picture(size: u64, dress: [u32; 4], boxed: bool) -> Vec<u8> {
+    let all = badge(size, dress, boxed)
+    let out: Vec<u8> = std.Vec.with_capacity<u8>(size * size * 4)
+    for y in 0..size {
+        for x in 0..size {
+            let i = 40 + ((size - 1 - y) * size + x) * 4
+            for k in [2u64, 1u64, 0u64, 3u64] { out.push(all[i + k]) }
+        }
+    }
+    out
+}
+
+/// An icon file for Windows, with every size it asks for.
+pub fn badge_file(dress: [u32; 4], boxed: bool) -> Vec<u8> {
+    let sizes: [u64; 8] = [256, 64, 48, 40, 32, 24, 20, 16]
+    let head: Vec<u8> = [0, 0, 1, 0, 8, 0]
+    let body: Vec<u8> = []
+    for size in sizes {
+        let one = badge(size, dress, boxed)
+        for b in [(size & 255).to_u8(), (size & 255).to_u8(), 0u8, 0u8, 1u8, 0u8, 32u8, 0u8] { head.push(b) }
+        for n in [one.len(), 134 + body.len()] { for i in 0..4u64 { head.push(((n >> (i * 8).to_u32()) & 255).to_u8()) } }
+        body.push_bytes(one.view_of())
+    }
+    head.push_bytes(body.view_of())
+    head
 }
